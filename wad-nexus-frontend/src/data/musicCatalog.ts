@@ -34,6 +34,19 @@ export const FORMAT_LABELS: Record<MusicFormat, string> = {
   dro: 'DRO (DOSBOX)'
 };
 
+const MUSIC_BASE_URL = (import.meta.env.VITE_MUSIC_BASE_URL ?? '').replace(/\/$/, '');
+
+function withResolvedUrls(tracks: CatalogTrack[]): CatalogTrack[] {
+  if (!MUSIC_BASE_URL) return tracks;
+
+  return tracks.map((track) => ({
+    ...track,
+    url: track.url.startsWith('/music/')
+      ? `${MUSIC_BASE_URL}${track.url.replace(/^\/music/, '')}`
+      : track.url
+  }));
+}
+
 export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
   {
     id: 'featured_mix',
@@ -41,7 +54,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'FEATURED MIX',
     gameTitle: 'Retro Classics Mix',
     subtitle: 'Cross-format showcase (MIDI, VGM, DRO, D00)',
-    tracks: FEATURED_RETRO_PLAYLIST
+    tracks: withResolvedUrls(FEATURED_RETRO_PLAYLIST)
   },
   {
     id: 'midi_doom1',
@@ -49,7 +62,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'The Ultimate Doom',
     subtitle: '23 unique tracks (32 WAD lumps consolidated)',
-    tracks: MIDI_ULTIMATE_DOOM
+    tracks: withResolvedUrls(MIDI_ULTIMATE_DOOM)
   },
   {
     id: 'midi_doom2',
@@ -57,7 +70,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'Doom II: Hell on Earth',
     subtitle: '21 unique tracks (35 WAD lumps consolidated)',
-    tracks: MIDI_DOOM_2
+    tracks: withResolvedUrls(MIDI_DOOM_2)
   },
   {
     id: 'midi_tnt',
@@ -65,7 +78,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'Final Doom: TNT Evilution',
     subtitle: '29 unique tracks (22 original + 11 Doom II tracks)',
-    tracks: MIDI_TNT
+    tracks: withResolvedUrls(MIDI_TNT)
   },
   {
     id: 'midi_plutonia',
@@ -73,7 +86,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'Final Doom: The Plutonia Experiment',
     subtitle: '17 unique tracks (35 WAD lumps mapped from Doom & Doom II)',
-    tracks: MIDI_PLUTONIA
+    tracks: withResolvedUrls(MIDI_PLUTONIA)
   },
   {
     id: 'vgm_doom1',
@@ -81,7 +94,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'VGM (OPL3)',
     gameTitle: 'The Ultimate Doom',
     subtitle: '23 OPL3 hardware capture tracks',
-    tracks: VGM_ULTIMATE_DOOM
+    tracks: withResolvedUrls(VGM_ULTIMATE_DOOM)
   },
   {
     id: 'vgm_doom2',
@@ -89,7 +102,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'VGM (OPL3)',
     gameTitle: 'Doom II: Hell on Earth',
     subtitle: '21 OPL3 hardware capture tracks',
-    tracks: VGM_DOOM_2
+    tracks: withResolvedUrls(VGM_DOOM_2)
   },
   {
     id: 'vgm_tnt',
@@ -97,7 +110,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'VGM (OPL3)',
     gameTitle: 'Final Doom: TNT Evilution',
     subtitle: '23 OPL3 hardware capture tracks',
-    tracks: VGM_TNT
+    tracks: withResolvedUrls(VGM_TNT)
   },
   {
     id: 'dro_doom2',
@@ -105,6 +118,6 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     formatLabel: 'DRO (DOSBOX)',
     gameTitle: 'Doom II: Hell on Earth',
     subtitle: '19 DOSBox Raw OPL captures',
-    tracks: DRO_DOOM_2
+    tracks: withResolvedUrls(DRO_DOOM_2)
   }
 ];
