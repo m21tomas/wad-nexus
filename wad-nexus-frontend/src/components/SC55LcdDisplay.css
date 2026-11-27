@@ -1,0 +1,99 @@
+.sc55-lcd-chassis-section {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 10px 0;
+    padding: 10px 14px;
+    background: linear-gradient(180deg, #3b3e44 0%, #2f3237 100%);
+    border: 1px solid #555961;
+    border-radius: 4px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.sc55-lcd-bezel-frame {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.sc55-lcd-top-legend,
+.sc55-lcd-bottom-legend {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    color: #c8ccd4;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    user-select: none;
+    padding: 0 4px;
+}
+
+.sc55-lcd-top-left-labels {
+    display: flex;
+    gap: 28px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+}
+
+.sc55-roland-badge {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #d7dbe2;
+}
+
+.sc55-lcd-screen-recess {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 5px;
+    background-color: #191a1d;
+    border: 2px solid #222428;
+    border-bottom-color: #4a4e57;
+    border-right-color: #4a4e57;
+    border-radius: 3px;
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
+.sc55-lcd-canvas {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 741 / 268;
+    background-color: #c85000;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+}
+
+.sc55-sound-canvas-badge {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #cfd3db;
+}
+
+.sc55-sound-canvas-badge em {
+    font-style: italic;
+    font-weight: 600;
+}
+
+.sc55-part-gs-badge {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+}
+
+.sc55-gs-mark {
+    font-size: 13px;
+    font-weight: 800;
+    padding: 0 4px;
+    border: 1px solid #aeb4bf;
+    border-radius: 2px;
+}

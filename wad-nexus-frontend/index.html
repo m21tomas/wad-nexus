@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WadNexus</title>
+
+  <script src="/adplug/scriptprocessor_player.js"></script>
+
+  <script src="/adplug/backend_adplug.js"></script>
+
+  <script>
+    if (window.spp_backend_state_ADPLUG) {
+      window.spp_backend_state_ADPLUG.adapterCallback = function() {
+        console.log("AdPlug WASM Engine is fully initialized and ready!");
+        window.spp_backend_state_ADPLUG.notReady = false;
+        window.dispatchEvent(new CustomEvent('adplug-ready'));
+      };
+    }
+  </script>
+</head>
+
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+
+</html>

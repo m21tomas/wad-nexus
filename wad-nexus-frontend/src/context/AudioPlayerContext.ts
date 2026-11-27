@@ -1,0 +1,49 @@
+import { createContext } from 'react';
+import type { AdlMidi } from '../types/adlmidi';
+
+export type EngineType = 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55' | null;
+export type ProfileType = 'nuked' | 'dosbox' | 'light' | 'full';
+
+export interface MetaInfo {
+    title: string;
+    author: string;
+}
+
+export interface PlaybackState {
+    activeEngine: EngineType;
+    isPlaying: boolean;
+    isPaused: boolean;
+    currentTime: number; // in seconds
+    duration: number;    // in milliseconds
+    volume: number;      // from 0 to 1
+    metaInfo: MetaInfo;
+}
+
+export interface Track {
+    id: string;
+    url: string;
+    title: string;
+    composer: string;
+}
+
+export interface AudioPlayerContextType {
+    audioContext: AudioContext | null;
+    adlMidiInstance: AdlMidi | null;
+    juergenInstance: unknown | null;
+    isReady: boolean;
+    activeProfile: ProfileType;
+    selectedBankId: number;
+    setSelectedBankId: (bankId: number) => void;
+    playbackState: PlaybackState;
+    initAdlMidiEngine: (profile?: ProfileType) => Promise<AdlMidi | null>;
+    registerJuergenPlayer: (instance: unknown) => void;
+    stopAllAudio: (source?: 'midi' | 'juergen' | 'vgm' | 'mt32'| 'sc55') => void;
+    setPlaybackState: React.Dispatch<React.SetStateAction<PlaybackState>>;
+    updateVolume: (newVolume: number) => void;
+    selectedTrack: Track;
+    setSelectedTrack: (track: Track) => void;
+    forcedPlay: boolean;
+    setForcedPlay: (forced: boolean) => void;
+}
+
+export const AudioPlayerContext = createContext<AudioPlayerContextType | null>(null);

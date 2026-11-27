@@ -1,0 +1,483 @@
+.sc55-hardware-faceplate {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 10px 0;
+    display: grid;
+    grid-template-columns: 1.05fr 2.45fr 0.62fr 1.65fr;
+    align-items: stretch;
+    background: linear-gradient(180deg, #43474e 0%, #34373d 55%, #2b2e33 100%);
+    border: 2px solid #525760;
+    border-bottom-color: #1c1e22;
+    border-right-color: #1c1e22;
+    border-radius: 5px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 4px 12px rgba(0, 0, 0, 0.7);
+    user-select: none;
+    overflow: hidden;
+}
+
+.sc55-silk-label {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: #cfd4dc;
+    text-align: center;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+/* ================= LEFT BLOCK: POWER, VOLUME, JACKS ================= */
+.sc55-faceplate-left {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 8px 8px 7px 10px;
+    border-right: 1px solid #23262b;
+    gap: 8px;
+}
+
+.sc55-left-top-row,
+.sc55-left-bottom-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+.sc55-power-block,
+.sc55-volume-block,
+.sc55-jack-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+
+.sc55-power-switch-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.sc55-power-well {
+    width: 34px;
+    height: 14px;
+    padding: 2px;
+    background: #181a1d;
+    border-radius: 3px;
+    box-shadow:
+        inset 0 2px 3px rgba(0, 0, 0, 0.9),
+        0 1px 0 rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-power-rocker {
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 2px;
+    cursor: pointer;
+    background: linear-gradient(180deg, #3a3d43 0%, #1d1f23 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.22),
+        0 1px 2px rgba(0, 0, 0, 0.8);
+    transition: transform 0.05s ease;
+}
+
+.sc55-power-rocker.is-pressed {
+    transform: translateY(1px);
+    background: linear-gradient(180deg, #24262a 0%, #16181b 100%);
+}
+
+.sc55-power-led {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #232529;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.sc55-power-led.is-on {
+    background: #ff6a1a;
+    box-shadow: 0 0 5px #ff6a1a;
+}
+
+.sc55-standby-label {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    font-size: 8px;
+    font-weight: 600;
+    color: #bcc2cc;
+    letter-spacing: 0.04em;
+}
+
+/* Rotary Volume Knob */
+.sc55-knob-well {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: #181a1e;
+    box-shadow:
+        inset 0 2px 4px rgba(0, 0, 0, 0.9),
+        0 1px 0 rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+}
+
+.sc55-rotary-knob {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #3c4047 0%, #191b1f 75%);
+    border: 1px solid #101114;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
+    position: relative;
+}
+
+.sc55-knob-pointer {
+    position: absolute;
+    top: 2px;
+    left: 50%;
+    width: 2px;
+    height: 8px;
+    margin-left: -1px;
+    background: #f2f4f8;
+    border-radius: 1px;
+}
+
+.sc55-knob-dots {
+    width: 26px;
+    display: flex;
+    justify-content: space-between;
+    margin-top: -2px;
+}
+
+.sc55-knob-dots span {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #cfd4dc;
+}
+
+/* MIDI IN 2 DIN & PHONES Jacks */
+.sc55-midi-din-well {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: #17191c;
+    box-shadow:
+        inset 0 2px 5px rgba(0, 0, 0, 0.95),
+        0 1px 0 rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-midi-din-socket {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: #0d0e10;
+    border: 2px solid #2b2e34;
+    position: relative;
+}
+
+.sc55-din-notch {
+    position: absolute;
+    top: -1px;
+    left: 50%;
+    width: 6px;
+    height: 4px;
+    margin-left: -3px;
+    background: #2b2e34;
+}
+
+.sc55-din-pin {
+    position: absolute;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #5c626d;
+}
+
+.sc55-din-pin.pin-1 { bottom: 6px; left: 6px; }
+.sc55-din-pin.pin-2 { bottom: 11px; left: 4px; }
+.sc55-din-pin.pin-3 { bottom: 4px; left: 12px; }
+.sc55-din-pin.pin-4 { bottom: 11px; right: 4px; }
+.sc55-din-pin.pin-5 { bottom: 6px; right: 6px; }
+
+.sc55-phones-well {
+    width: 26px;
+    height: 26px;
+    margin-top: 6px;
+    border-radius: 50%;
+    background: #17191c;
+    box-shadow:
+        inset 0 2px 4px rgba(0, 0, 0, 0.9),
+        0 1px 0 rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-phones-ring {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: linear-gradient(145deg, #4b5059, #23262b);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-phones-bore {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #090a0c;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 1);
+}
+
+/* ================= CENTER LCD SECTION ================= */
+.sc55-faceplate-center {
+    display: flex;
+    align-items: center;
+    padding: 4px 6px;
+    min-width: 0;
+}
+
+.sc55-faceplate-center .sc55-lcd-chassis-section {
+    margin: 0;
+    padding: 4px 6px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+/* ================= GLOSSY BLACK ALL / MUTE STRIP ================= */
+.sc55-faceplate-gloss-strip {
+    background: linear-gradient(90deg, #090a0c 0%, #17191d 45%, #08090b 100%);
+    border-left: 1px solid #1d1f24;
+    border-right: 1px solid #1d1f24;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-evenly;
+    align-items: center;
+    padding: 10px 4px;
+}
+
+.sc55-gloss-btn-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.sc55-gloss-label {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #e4e7ec;
+    width: 26px;
+    text-align: right;
+}
+
+.sc55-gloss-well {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #050507;
+    padding: 2px;
+    box-shadow:
+        inset 0 2px 4px rgba(0, 0, 0, 0.95),
+        0 1px 0 rgba(255, 255, 255, 0.18);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-all-btn,
+.sc55-mute-btn {
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 50%;
+    cursor: pointer;
+    transition: transform 0.05s ease, filter 0.05s ease;
+}
+
+.sc55-all-btn {
+    background: radial-gradient(circle at 35% 30%, #ff6c47 0%, #d93f1e 70%, #9e270e 100%);
+    box-shadow:
+        inset 0 1px 1px rgba(255, 255, 255, 0.45),
+        0 2px 3px rgba(0, 0, 0, 0.85);
+}
+
+.sc55-mute-btn {
+    background: radial-gradient(circle at 35% 30%, #9ca2ac 0%, #71767f 70%, #4e5259 100%);
+    box-shadow:
+        inset 0 1px 1px rgba(255, 255, 255, 0.4),
+        0 2px 3px rgba(0, 0, 0, 0.85);
+}
+
+.sc55-all-btn.is-pressed,
+.sc55-mute-btn.is-pressed {
+    transform: translateY(1px) scale(0.95);
+    filter: brightness(0.88);
+    box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.7);
+}
+
+/* ================= RIGHT 2x4 PARAMETER MATRIX ================= */
+.sc55-faceplate-right {
+    display: flex;
+    align-items: stretch;
+    padding: 9px 8px;
+    gap: 6px;
+}
+
+.sc55-button-column {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 4px;
+}
+
+.sc55-panel-seam {
+    width: 1px;
+    background: linear-gradient(180deg, #22252a 0%, #1a1c20 100%);
+    box-shadow: 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.sc55-control-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+}
+
+/* Round PART button wells */
+.sc55-round-pair-row {
+    width: 100%;
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+}
+
+.sc55-round-well {
+    width: 21px;
+    height: 21px;
+    border-radius: 50%;
+    background: #17191d;
+    padding: 2px;
+    box-shadow:
+        inset 0 2px 3px rgba(0, 0, 0, 0.95),
+        0 1px 0 rgba(255, 255, 255, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-round-tactile-btn {
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 50%;
+    cursor: pointer;
+    padding: 0;
+    background: radial-gradient(circle at 35% 30%, #43474f 0%, #1c1e22 78%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.25),
+        0 1px 2px rgba(0, 0, 0, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.04s ease;
+}
+
+.sc55-round-tactile-btn.is-pressed {
+    transform: translateY(1px) scale(0.94);
+    background: #181a1e;
+}
+
+/* Pill-shaped dual rocker wells ("duobutės") */
+.sc55-pill-well {
+    width: 100%;
+    height: 19px;
+    background: #15171a;
+    padding: 2px;
+    border-radius: 9px;
+    box-shadow:
+        inset 0 2px 3px rgba(0, 0, 0, 0.95),
+        0 1px 0 rgba(255, 255, 255, 0.14);
+    display: flex;
+    align-items: stretch;
+    box-sizing: border-box;
+}
+
+.sc55-pill-half-btn {
+    flex: 1;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    background: linear-gradient(180deg, #42464e 0%, #26292e 52%, #191b1f 100%);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.24),
+        0 1px 2px rgba(0, 0, 0, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.04s ease, filter 0.04s ease;
+}
+
+.sc55-pill-left {
+    border-radius: 7px 2px 2px 7px;
+}
+
+.sc55-pill-right {
+    border-radius: 2px 7px 7px 2px;
+}
+
+.sc55-pill-divider {
+    width: 2px;
+    background: #0e1012;
+}
+
+.sc55-pill-half-btn.is-pressed {
+    transform: translateY(1px);
+    background: linear-gradient(180deg, #25282d 0%, #17191c 100%);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.sc55-arrow-glyph {
+    font-size: 7px;
+    line-height: 1;
+    color: #e6e9ef;
+    pointer-events: none;
+}
+
+/* Responsive stacking for narrow mobile viewports */
+@media (max-width: 760px) {
+    .sc55-hardware-faceplate {
+        grid-template-columns: 1fr;
+    }
+
+    .sc55-faceplate-left {
+        flex-direction: row;
+        justify-content: space-around;
+        border-right: none;
+        border-bottom: 1px solid #23262b;
+    }
+
+    .sc55-faceplate-gloss-strip {
+        flex-direction: row;
+        padding: 6px 12px;
+    }
+}

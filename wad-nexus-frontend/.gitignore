@@ -1,0 +1,23 @@
+# ==========================================
+# Frontend .gitignore (React / TypeScript / Vite)
+# ==========================================
+
+# Dependencies and build outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Copyrighted game music assets (hosted separately from Git)
+public/music/
+
+# Optional large soundfonts (uncomment if you add copyrighted .sf2/.sf3 files)
+# public/soundfonts/*.sf2
+# public/soundfonts/*.sf3

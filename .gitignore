@@ -1,0 +1,38 @@
+# ==========================================
+# Root .gitignore for WadNexus Monorepo
+# ==========================================
+
+# Proprietary hardware ROMs and binary firmware dumps (case-sensitive for Linux/GitHub)
+*.rom
+*.ROM
+*.bin
+*.BIN
+
+# Environment variables and local secrets
+.env
+.env.*
+!.env.example
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE and editor directories
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.iml
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local helper scripts and structure dumps
+generate_tree.ps1
+project_structure*.txt
+
+# Logs
+logs/
+*.log

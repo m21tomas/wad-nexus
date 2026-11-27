@@ -1,0 +1,43 @@
+/* Svetainės didysis fonas per visą ekraną */
+.site-container {
+  background: url('/images/Doom-Background.jpg') no-repeat center center fixed;
+  background-size: cover;
+  min-height: 100vh;
+  display: flex;
+  justify-content: center; /* Sucentruoja 85% rėmą horizontaliai */
+  margin: 0;
+  padding: 0;
+}
+
+/* Centrinis 85% rėmas, kuris laiko visą turinį */
+.content-wrapper {
+  width: 85%;
+  /*max-width: 1600px;*/ /* Kad labai dideliuose ekranuose neištįstų per daug */
+  background-color: rgba(20, 20, 20, 0.95); /* Tamsus, šiek tiek permatomas fonas */
+  box-shadow: 0 0 30px #000;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Headeris su Doom sienos tekstūra */
+.doom-header {
+  background-image: url('/textures/WALL47_2.png');
+  background-repeat: repeat; /* Kadangi tai maža tekstūra, ji turi kartotis */
+  border-bottom: 3px double #fff;
+  padding: 15px 20px 3px 20px;
+  display: flex;
+  flex-direction: column; 
+  align-items: center;    
+  justify-content: center;
+}
+
+/* Švarus, retro stiliaus footeris */
+.doom-footer {
+  background-color: #111;
+  border-top: 2px solid #333;
+  padding: 10px;
+  text-align: center;
+  color: #666;
+  font-size: 0.8rem;
+}

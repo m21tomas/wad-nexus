@@ -1,0 +1,238 @@
+/**
+ * @file RetroPlayerPage.tsx
+ * @brief Retro music player page with multi-engine MIDI switching and breadcrumb-driven catalog browser.
+ */
+
+import { useState, useRef, useMemo } from 'react';
+import ChiptunePlayer from './ChiptunePlayer';
+import { MidiPlayer } from './MidiPlayer';
+import { Mt32Player } from './Mt32Player';
+import { SC55Player } from './SC-55Player';
+import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import {
+  MUSIC_COLLECTIONS,
+  FORMAT_LABELS,
+  type MusicFormat,
+  type CatalogTrack
+} from '../data/musicCatalog';
+import './RetroPlayerPage.css';
+
+const FORMAT_ORDER: MusicFormat[] = ['featured', 'midi', 'vgm', 'dro'];
+
+export default function RetroPlayerPage() {
+  const {
+    selectedTrack,
+    setSelectedTrack,
+    forcedPlay,
+    setForcedPlay,
+    playbackState
+  } = useAudioPlayer();
+
+  // MIDI synth engine selection: 'opl3', 'mt32', or 'sc55'
+  const [midiEngine, setMidiEngine] = useState<'opl3' | 'mt32' | 'sc55'>('opl3');
+
+  // Breadcrumb / catalog navigation state
+  const [activeFormat, setActiveFormat] = useState<MusicFormat>('midi');
+  const [activeCollectionId, setActiveCollectionId] = useState<string>('midi_doom2');
+
+  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const collectionsInFormat = useMemo(
+    () => MUSIC_COLLECTIONS.filter((c) => c.format === activeFormat),
+    [activeFormat]
+  );
+
+  const activeCollection = useMemo(
+    () =>
+      collectionsInFormat.find((c) => c.id === activeCollectionId) ??
+      collectionsInFormat[0] ??
+      MUSIC_COLLECTIONS[0],
+    [collectionsInFormat, activeCollectionId]
+  );
+
+  const handleFormatSelect = (format: MusicFormat) => {
+    setActiveFormat(format);
+    const firstInFormat = MUSIC_COLLECTIONS.find((c) => c.format === format);
+    if (firstInFormat) {
+      setActiveCollectionId(firstInFormat.id);
+    }
+  };
+
+  const handleTrackClick = (track: CatalogTrack) => {
+    if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+
+    clickTimerRef.current = setTimeout(() => {
+      if (!playbackState.isPlaying) {
+        setSelectedTrack(track);
+        setForcedPlay(false);
+      }
+    }, 220);
+  };
+
+  const handleTrackDoubleClick = (track: CatalogTrack) => {
+    if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+
+    setSelectedTrack(track);
+    setForcedPlay(true);
+  };
+
+  const isMidiFile =
+    selectedTrack?.url.toLowerCase().endsWith('.mid') ||
+    selectedTrack?.url.toLowerCase().endsWith('.midi');
+
+  return (
+    <div className="retro-page-container">
+      {/* MIDI synthesizer selector (visible only when a MIDI file is active) */}
+      {isMidiFile && (
+        <div className="retro-synth-bar">
+          <span className="retro-synth-label">MIDI SYNTH ENGINE:</span>
+
+          <button
+            type="button"
+            onClick={() => setMidiEngine('opl3')}
+            className={`retro-synth-btn ${midiEngine === 'opl3' ? 'is-opl3' : ''}`}
+          >
+            [ OPL3 / libADLMIDI ]
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMidiEngine('mt32')}
+            className={`retro-synth-btn ${midiEngine === 'mt32' ? 'is-mt32' : ''}`}
+          >
+            [ Roland MT-32 (WASM) ]
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMidiEngine('sc55')}
+            className={`retro-synth-btn ${midiEngine === 'sc55' ? 'is-sc55' : ''}`}
+          >
+            [ Roland SC-55 (WASM) ]
+          </button>
+        </div>
+      )}
+
+      {/* Dynamic player component rendering */}
+      <div style={{ width: '100%' }}>
+        {isMidiFile ? (
+          midiEngine === 'mt32' ? (
+            <Mt32Player
+              fileUrl={selectedTrack.url}
+              fallbackTitle={selectedTrack.title}
+              forcedPlay={forcedPlay}
+            />
+          ) : midiEngine === 'sc55' ? (
+            <SC55Player
+              fileUrl={selectedTrack.url}
+              fallbackTitle={selectedTrack.title}
+              forcedPlay={forcedPlay}
+            />
+          ) : (
+            <MidiPlayer
+              fileUrl={selectedTrack.url}
+              fallbackTitle={selectedTrack.title}
+              forcedPlay={forcedPlay}
+            />
+          )
+        ) : (
+          <ChiptunePlayer
+            fileUrl={selectedTrack.url}
+            fallbackTitle={selectedTrack.title}
+            forcedPlay={forcedPlay}
+          />
+        )}
+      </div>
+
+      {/* Single active playlist browser with DOS Breadcrumbs */}
+      <div className="retro-catalog-panel">
+        {/* DOS Breadcrumb path */}
+        <div className="retro-breadcrumb-bar">
+          <div className="retro-breadcrumb-trail">
+            <span>PATH:</span>
+            <button
+              type="button"
+              className="retro-crumb-btn"
+              onClick={() => handleFormatSelect('featured')}
+            >
+              MUSIC
+            </button>
+            <span>\</span>
+            <button
+              type="button"
+              className="retro-crumb-btn"
+              onClick={() => handleFormatSelect(activeCollection.format)}
+            >
+              {activeCollection.formatLabel}
+            </button>
+            <span>\</span>
+            <span className="retro-crumb-current">{activeCollection.gameTitle.toUpperCase()}</span>
+          </div>
+
+          <span className="retro-breadcrumb-meta">{activeCollection.subtitle}</span>
+        </div>
+
+        {/* Level 1: Format tabs */}
+        <div className="retro-selector-row">
+          <span className="retro-selector-label">FORMAT:</span>
+          {FORMAT_ORDER.map((fmt) => (
+            <button
+              key={fmt}
+              type="button"
+              onClick={() => handleFormatSelect(fmt)}
+              className={`retro-tab-btn ${activeFormat === fmt ? 'is-active' : ''}`}
+            >
+              [ {FORMAT_LABELS[fmt]} ]
+            </button>
+          ))}
+        </div>
+
+        {/* Level 2: Game / WAD selector within the chosen format */}
+        {collectionsInFormat.length > 1 && (
+          <div className="retro-selector-row">
+            <span className="retro-selector-label">GAME:</span>
+            {collectionsInFormat.map((col) => (
+              <button
+                key={col.id}
+                type="button"
+                onClick={() => setActiveCollectionId(col.id)}
+                className={`retro-game-btn ${activeCollection.id === col.id ? 'is-active' : ''}`}
+              >
+                {col.gameTitle} ({col.tracks.length})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* 4-column track table header */}
+        <div className="retro-table-header">
+          <span>TRACK TITLE</span>
+          <span>LUMP ID(S)</span>
+          <span>MAP / SLOT</span>
+          <span style={{ textAlign: 'right' }}>COMPOSER</span>
+        </div>
+
+        {/* Scrollable single-playlist track rows */}
+        <div className="retro-track-list">
+          {activeCollection.tracks.map((track) => {
+            const isCurrent = selectedTrack?.id === track.id;
+            return (
+              <button
+                key={track.id}
+                type="button"
+                onClick={() => handleTrackClick(track)}
+                onDoubleClick={() => handleTrackDoubleClick(track)}
+                className={`retro-track-row ${isCurrent ? 'is-current' : ''}`}
+              >
+                <span>{isCurrent ? '▶ ' : '  '}{track.title}</span>
+                <span className="retro-col-lumps">{track.lumps ?? '—'}</span>
+                <span className="retro-col-maps">{track.maps ?? '—'}</span>
+                <span className="retro-col-composer">{track.composer}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

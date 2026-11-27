@@ -1,0 +1,30 @@
+.doom-header-title {
+    color: yellow;
+    margin: 0 0 10px 0;
+    font-size: 2.5rem;
+    letter-spacing: 3px;
+    text-shadow: 4px 5px #000; /* Adding a shadow to make it better visible on the texture */
+    text-transform: uppercase;
+}
+
+.doomguy-status-bar {
+    background-color: #000;
+    border: 3px solid #454545; /* Gray background as in the original standing bar */
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    user-select: none;
+    box-shadow: inset 0 0 10px #000, 0 4px 8px rgba(0, 0, 0, 0.5);
+}
+
+.MarineHeadSprite {
+    width: 75%;
+    height: 75%;
+    object-fit: contain;
+    image-rendering: crisp-edges;
+}

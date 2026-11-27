@@ -1,0 +1,271 @@
+// src/context/AudioPlayerProvider.tsx
+
+import React, { useRef, useState, useCallback, useEffect } from 'react';
+import type { AdlMidi } from '../types/adlmidi';
+import { AudioPlayerContext } from './AudioPlayerContext';
+import type { ProfileType, PlaybackState, Track } from './AudioPlayerContext';
+import { MT32Synth } from '../services/MT32Synth';
+
+type JuergenPlayerInstance = {
+    getPlaybackPosition?: () => number;
+    getMaxPlaybackPosition?: () => number;
+    pause?: () => void;
+    setVolume?: (vol: number) => void;
+    _gainNode?: GainNode;
+    _node?: AudioNode;
+    _backendAdapter?: { close?: () => void };
+};
+
+const DEFAULT_TRACK: Track = {
+    id: 'D_INTRO',
+    url: '/music/vgm/Doom/01_Title_Screen.vgm',
+    title: 'Title Screen',
+    composer: 'Robert Prince'
+};
+
+export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+    const [audioContext, setAudioContext] = useState<AudioContext | null>(null);
+    const [adlMidiInstance, setAdlMidiInstance] = useState<AdlMidi | null>(null);
+    const [juergenInstance, setJuergenInstance] = useState<JuergenPlayerInstance | null>(null);
+
+    const audioCtxRef = useRef<AudioContext | null>(null);
+    const adlMidiRef = useRef<AdlMidi | null>(null);
+    const juergenRef = useRef<JuergenPlayerInstance | null>(null);
+    const mt32Ref = useRef<MT32Synth | null>(null);
+    const mt32GainRef = useRef<GainNode | null>(null);
+    const masterGainRef = useRef<GainNode | null>(null);
+
+    const [activeProfile, setActiveProfileState] = useState<ProfileType>('nuked');
+    const [selectedBankId, setSelectedBankId] = useState<number>(0);
+    const [isReady, setIsReady] = useState<boolean>(false);
+
+    const [selectedTrack, setSelectedTrack] = useState<Track>(DEFAULT_TRACK);
+    const [forcedPlay, setForcedPlay] = useState<boolean>(false);
+
+    const [playbackState, setPlaybackState] = useState<PlaybackState>({
+        activeEngine: null,
+        isPlaying: false,
+        isPaused: false,
+        currentTime: 0,
+        duration: 0,
+        volume: 0.7,
+        metaInfo: { title: 'UNTITLED', author: 'Unknown' }
+    });
+
+    const getAudioContext = useCallback(() => {
+        if (!audioCtxRef.current) {
+            const AudioCtxClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            const ctx = new AudioCtxClass({ sampleRate: 44100 });
+            audioCtxRef.current = ctx;
+            setAudioContext(ctx);
+        }
+        if (audioCtxRef.current.state === 'suspended') {
+            void audioCtxRef.current.resume();
+        }
+        return audioCtxRef.current;
+    }, []);
+    
+    const stopAllAudio = useCallback((source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55') => {
+        if (source !== 'midi' && adlMidiRef.current) {
+            try { adlMidiRef.current.stop(); } catch (e) { console.warn('Klaida stabdant MIDI:', e); }
+        }
+
+        if (source !== 'mt32' && mt32Ref.current) {
+            try {
+                // Nuvalome natas emuliatoriuje
+                for (let ch = 0; ch < 16; ch++) {
+                    mt32Ref.current.sendMidiShort(0xB0 | ch, 120, 0); // All Sound Off
+                    mt32Ref.current.sendMidiShort(0xB0 | ch, 123, 0); // All Notes Off
+                }
+                // Saugiai atjungiam nuo AudioDestination
+                mt32Ref.current.disconnect();
+            } catch (e) {
+                console.warn('Klaida stabdant MT-32:', e);
+            }
+        }
+
+        if (source !== 'juergen' && source !== 'vgm' && juergenRef.current) {
+            try {
+                juergenRef.current.pause?.();
+                if (juergenRef.current._gainNode?.gain) {
+                    juergenRef.current._gainNode.gain.value = 0;
+                    juergenRef.current._gainNode.disconnect();
+                }
+                if (juergenRef.current._node) {
+                    juergenRef.current._node.disconnect();
+                }
+            } catch (e) {
+                console.warn('Klaida stabdant Jürgen variklį:', e);
+            }
+        }
+
+        window.dispatchEvent(new CustomEvent('wadnexus-stop-all-audio', { detail: { source } }));
+    }, []);
+
+    const initAdlMidiEngine = useCallback(async (profile: ProfileType = 'nuked'): Promise<AdlMidi | null> => {
+        getAudioContext();
+        setIsReady(false);
+
+        if (adlMidiRef.current) {
+            try {
+                adlMidiRef.current.close();
+            } catch (e) {
+                console.warn('Klaida uždarant seną ADLMIDI:', e);
+            }
+            adlMidiRef.current = null;
+        }
+
+        try {
+            let synthInstance: AdlMidi;
+            if (profile === 'dosbox') {
+                const { AdlMidi: DosBoxSynth } = await import('libadlmidi-js/dosbox');
+                synthInstance = new DosBoxSynth();
+            } else if (profile === 'light') {
+                const { AdlMidi: LightSynth } = await import('libadlmidi-js/light');
+                synthInstance = new LightSynth();
+            } else if (profile === 'full') {
+                const { AdlMidi: FullSynth } = await import('libadlmidi-js/full');
+                synthInstance = new FullSynth();
+            } else {
+                const { AdlMidi: NukedSynth } = await import('libadlmidi-js/nuked');
+                synthInstance = new NukedSynth();
+            }
+
+            await synthInstance.init();
+
+            synthInstance.setVolumeRangeModel(6);
+            synthInstance.setNumChips(1);
+
+            (window as unknown as { adlMidi: typeof synthInstance }).adlMidi = synthInstance;
+
+            if (synthInstance.node) {
+                const nativeCtx = synthInstance.node.context as AudioContext;
+                const gainNode = nativeCtx.createGain();
+                gainNode.gain.value = playbackState.volume;
+
+                try {
+                    synthInstance.node.disconnect();
+                } catch {
+                    // Ignore disconnect errors if the node was not connected
+                }
+
+                synthInstance.node.connect(gainNode);
+                gainNode.connect(nativeCtx.destination);
+                masterGainRef.current = gainNode;
+            }
+
+            try {
+                const banks = await synthInstance.getEmbeddedBanks();
+                const doomBank = banks.find(b =>
+                    b.name.toLowerCase().includes('dmx') ||
+                    b.name.toLowerCase().includes('bobby prince') ||
+                    b.name.toLowerCase().includes('doom')
+                );
+                const initialBankId = doomBank ? doomBank.id : (banks[0]?.id ?? 0);
+
+                await synthInstance.setBank(initialBankId);
+                setSelectedBankId(initialBankId);
+            } catch (e) {
+                console.warn('Error setting default bank:', e);
+            }
+
+            adlMidiRef.current = synthInstance;
+            setAdlMidiInstance(synthInstance);
+            setActiveProfileState(profile);
+            setIsReady(true);
+            return synthInstance;
+        } catch (err) {
+            console.error('Error initializing ADLMIDI profile:', err);
+            setIsReady(false);
+            return null;
+        }
+    }, [getAudioContext, playbackState.volume]);
+
+    const registerJuergenPlayer = useCallback((instance: unknown) => {
+        const typedInstance = instance as JuergenPlayerInstance;
+        juergenRef.current = typedInstance;
+        setJuergenInstance(typedInstance);
+    }, []);
+
+    const updateVolume = useCallback((newVolume: number) => {
+        setPlaybackState(prev => ({ ...prev, volume: newVolume }));
+
+        if (masterGainRef.current) {
+            masterGainRef.current.gain.value = newVolume;
+        }
+
+        if (mt32GainRef.current) {
+            mt32GainRef.current.gain.value = newVolume;
+        }
+
+        if (juergenRef.current && typeof juergenRef.current.setVolume === 'function') {
+            juergenRef.current.setVolume(newVolume);
+        }
+    }, []);
+
+    useEffect(() => {
+        const timer = setInterval(async () => {
+            if (!playbackState.isPlaying || playbackState.isPaused) return;
+
+            if (playbackState.activeEngine === 'midi' && adlMidiRef.current) {
+                try {
+                    const state = await adlMidiRef.current.getPlaybackState();
+                    setPlaybackState(prev => ({
+                        ...prev,
+                        currentTime: Math.floor(state.position),
+                        duration: state.duration * 1000
+                    }));
+                    if (state.atEnd) {
+                        setPlaybackState(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
+                    }
+                } catch (e) {
+                    console.warn(e);
+                }
+            } else if ((playbackState.activeEngine === 'juergen' || playbackState.activeEngine === 'vgm') && juergenRef.current) {
+                try {
+                    const currentMs = juergenRef.current.getPlaybackPosition?.() || 0;
+                    const totalMs = juergenRef.current.getMaxPlaybackPosition?.() || prevDuration(playbackState.duration);
+                    setPlaybackState(prev => ({
+                        ...prev,
+                        currentTime: Math.floor(currentMs / 1000),
+                        duration: totalMs
+                    }));
+                } catch (e) {
+                    console.warn(e);
+                }
+            }
+        }, 150);
+
+        return () => clearInterval(timer);
+    }, [playbackState.isPlaying, playbackState.isPaused, playbackState.activeEngine, playbackState.duration]);
+
+    return (
+        <AudioPlayerContext.Provider
+            value={{
+                audioContext,
+                adlMidiInstance,
+                juergenInstance,
+                isReady,
+                activeProfile,
+                selectedBankId,
+                setSelectedBankId,
+                playbackState,
+                initAdlMidiEngine,
+                registerJuergenPlayer,
+                stopAllAudio,
+                setPlaybackState,
+                updateVolume,
+                selectedTrack,
+                setSelectedTrack,
+                forcedPlay,
+                setForcedPlay
+            }}
+        >
+            {children}
+        </AudioPlayerContext.Provider>
+    );
+};
+
+function prevDuration(fallback: number) {
+    return fallback;
+}
