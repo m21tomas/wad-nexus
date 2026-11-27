@@ -1,14 +1,16 @@
 /**
  * @file RetroPlayerPage.tsx
- * @brief Retro music player page with multi-engine MIDI switching and breadcrumb-driven catalog browser.
+ * @brief Retro music player page with seamless multi-engine MIDI switching and breadcrumb-driven catalog browser.
  */
 
-import { useState, useRef, useMemo } from 'react';
+import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import ChiptunePlayer from './ChiptunePlayer';
 import { MidiPlayer } from './MidiPlayer';
 import { Mt32Player } from './Mt32Player';
 import { SC55Player } from './SC-55Player';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import { mt32Synth } from '../services/MT32Synth';
+import { sc55Synth } from '../services/SC55Synth';
 import {
   MUSIC_COLLECTIONS,
   FORMAT_LABELS,
@@ -21,11 +23,18 @@ const FORMAT_ORDER: MusicFormat[] = ['featured', 'midi', 'vgm', 'dro'];
 
 export default function RetroPlayerPage() {
   const {
+    adlMidiInstance,
     selectedTrack,
     setSelectedTrack,
     forcedPlay,
     setForcedPlay,
-    playbackState
+    playbackState,
+    setPlaybackState,
+    stopAllAudio,
+    setEngineHandoff,
+    repeatMode,
+    playAllMode,
+    registerOnTrackEnded
   } = useAudioPlayer();
 
   // MIDI synth engine selection: 'opl3', 'mt32', or 'sc55'
@@ -76,6 +85,85 @@ export default function RetroPlayerPage() {
     setForcedPlay(true);
   };
 
+  /**
+   * Switches between MIDI synthesizer engines seamlessly:
+   * captures exact playback position from the active engine, cleanly halts it,
+   * resets global playback state to safe defaults, and schedules handoff for the target engine.
+   */
+  const handleSelectMidiEngine = async (targetEngine: 'opl3' | 'mt32' | 'sc55') => {
+    if (targetEngine === midiEngine) return;
+
+    const activeEng = playbackState.activeEngine;
+    const isMidiActive = activeEng === 'midi' || activeEng === 'mt32' || activeEng === 'sc55';
+    const wasPlaying = isMidiActive && playbackState.isPlaying;
+    const wasPaused = isMidiActive && playbackState.isPaused;
+
+    let exactSeconds = playbackState.currentTime;
+    if (wasPlaying || wasPaused) {
+      if (activeEng === 'sc55') {
+        exactSeconds = sc55Synth.getCurrentTimeSeconds();
+      } else if (activeEng === 'mt32') {
+        exactSeconds = mt32Synth.getCurrentTimeSeconds();
+      } else if (activeEng === 'midi' && adlMidiInstance) {
+        try {
+          const st = await adlMidiInstance.getPlaybackState();
+          exactSeconds = st.position;
+        } catch {
+          exactSeconds = playbackState.currentTime;
+        }
+      }
+    }
+
+    // Immediately silence all engines and reset UI state so target engine starts from clean baseline
+    stopAllAudio();
+    setForcedPlay(false);
+    setPlaybackState(prev => ({
+      ...prev,
+      activeEngine: null,
+      isPlaying: false,
+      isPaused: false,
+      currentTime: 0
+    }));
+
+    if (wasPlaying || wasPaused) {
+      setEngineHandoff({
+        seekSeconds: exactSeconds,
+        autoPlay: wasPlaying
+      });
+    } else {
+      setEngineHandoff(null);
+    }
+
+    setMidiEngine(targetEngine);
+  };
+
+  const handleTrackEnded = useCallback(() => {
+    if (!playAllMode) return;
+
+    const tracks = activeCollection.tracks.some((t) => t.id === selectedTrack.id)
+      ? activeCollection.tracks
+      : MUSIC_COLLECTIONS.find((c) => c.tracks.some((t) => t.id === selectedTrack.id))?.tracks ??
+      activeCollection.tracks;
+
+    if (tracks.length === 0) return;
+
+    const currentIdx = tracks.findIndex((t) => t.id === selectedTrack.id);
+    const nextIdx = currentIdx + 1;
+
+    if (nextIdx < tracks.length) {
+      setSelectedTrack(tracks[nextIdx]);
+      setForcedPlay(true);
+    } else if (repeatMode) {
+      setSelectedTrack(tracks[0]);
+      setForcedPlay(true);
+    }
+  }, [playAllMode, repeatMode, activeCollection, selectedTrack, setSelectedTrack, setForcedPlay]);
+
+  useEffect(() => {
+    registerOnTrackEnded(handleTrackEnded);
+    return () => registerOnTrackEnded(null);
+  }, [registerOnTrackEnded, handleTrackEnded]);
+
   const isMidiFile =
     selectedTrack?.url.toLowerCase().endsWith('.mid') ||
     selectedTrack?.url.toLowerCase().endsWith('.midi');
@@ -89,7 +177,7 @@ export default function RetroPlayerPage() {
 
           <button
             type="button"
-            onClick={() => setMidiEngine('opl3')}
+            onClick={() => void handleSelectMidiEngine('opl3')}
             className={`retro-synth-btn ${midiEngine === 'opl3' ? 'is-opl3' : ''}`}
           >
             [ OPL3 / libADLMIDI ]
@@ -97,7 +185,7 @@ export default function RetroPlayerPage() {
 
           <button
             type="button"
-            onClick={() => setMidiEngine('mt32')}
+            onClick={() => void handleSelectMidiEngine('mt32')}
             className={`retro-synth-btn ${midiEngine === 'mt32' ? 'is-mt32' : ''}`}
           >
             [ Roland MT-32 (WASM) ]
@@ -105,7 +193,7 @@ export default function RetroPlayerPage() {
 
           <button
             type="button"
-            onClick={() => setMidiEngine('sc55')}
+            onClick={() => void handleSelectMidiEngine('sc55')}
             className={`retro-synth-btn ${midiEngine === 'sc55' ? 'is-sc55' : ''}`}
           >
             [ Roland SC-55 (WASM) ]
@@ -212,7 +300,7 @@ export default function RetroPlayerPage() {
           <span style={{ textAlign: 'right' }}>COMPOSER</span>
         </div>
 
-        {/* Scrollable single-playlist track rows */}
+        {/* Single-playlist track rows */}
         <div className="retro-track-list">
           {activeCollection.tracks.map((track) => {
             const isCurrent = selectedTrack?.id === track.id;

@@ -1,0 +1,52 @@
+.dos-modes-group {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-left: auto;
+    font-family: 'Courier New', Courier, monospace;
+}
+
+.dos-checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+    color: #aaaaaa;
+    font-size: 0.95rem;
+    font-weight: bold;
+    padding: 4px 6px;
+    border: 1px solid transparent;
+    transition: color 0.1s ease, border-color 0.1s ease;
+}
+
+.dos-checkbox-label:hover {
+    color: #ffff00;
+    border-color: #555555;
+}
+
+.dos-checkbox-label.is-checked {
+    color: #00ff00;
+}
+
+.dos-checkbox-input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+}
+
+.dos-checkbox-box {
+    color: #ffffff;
+    letter-spacing: 0;
+}
+
+.dos-checkbox-label.is-checked .dos-checkbox-box {
+    color: #00ff00;
+    text-shadow: 0 0 4px rgba(0, 255, 0, 0.6);
+}
+
+.dos-checkbox-label:focus-within {
+    outline: 1px dashed #ffff00;
+}

@@ -1,0 +1,57 @@
+/* Dedicated styles for libADLMIDI Native Player (MidiPlayer.tsx) */
+
+.midi-screen .dos-row {
+    margin-bottom: 6px;
+}
+
+.midi-screen .dos-row:last-child {
+    margin-bottom: 0;
+}
+
+.midi-dos-select {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 0.95rem;
+    font-weight: bold;
+    background-color: #000044;
+    padding: 2px 8px;
+    cursor: pointer;
+    outline: none;
+    max-width: 100%;
+    transition: border-color 0.1s ease, background-color 0.1s ease, color 0.1s ease;
+}
+
+.midi-select-profile {
+    color: #00ffff;
+    border: 1px solid #00ffff;
+}
+
+.midi-select-bank {
+    color: #00ff00;
+    border: 1px solid #00ff00;
+    min-width: 260px;
+}
+
+.midi-dos-select:hover,
+.midi-dos-select:focus {
+    background-color: #000000;
+    border-color: #ffff00;
+    color: #ffff00;
+}
+
+.midi-dos-select option {
+    background-color: #000044;
+    color: #ffffff;
+    font-family: 'Courier New', Courier, monospace;
+}
+
+.midi-controls-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.midi-btn-disabled {
+    color: #555555;
+    cursor: not-allowed;
+}

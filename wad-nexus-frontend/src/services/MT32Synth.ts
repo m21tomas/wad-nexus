@@ -18,11 +18,34 @@ export class MT32Synth {
   private node: ScriptProcessorNode | null = null;
   private isWasmReady = false;
   private isRomsLoaded = false;
+  private currentRomSet: MT32RomSetType | null = null;
+  private currentTimeSeconds = 0;
   private sampleRate = 44100;
 
   private leftBufferPtr = 0;
   private rightBufferPtr = 0;
   private bufferSize = 4096;
+
+  /**
+   * Returns true if WASM is initialized and the requested ROM set is already loaded in memory.
+   */
+  public isReadyForSet(romSet: MT32RomSetType): boolean {
+    return this.isWasmReady && this.isRomsLoaded && this.currentRomSet === romSet;
+  }
+
+  /**
+   * Updates the tracked playback position in seconds for sub-second engine switching.
+   */
+  public setCurrentTimeSeconds(seconds: number): void {
+    this.currentTimeSeconds = Math.max(0, seconds);
+  }
+
+  /**
+   * Returns the tracked playback position in seconds.
+   */
+  public getCurrentTimeSeconds(): number {
+    return this.currentTimeSeconds;
+  }
 
   /**
    * Loads `/mt32/mt32emu.js` and allocates stereo PCM render buffers in WASM heap.
@@ -115,6 +138,7 @@ export class MT32Synth {
     }
 
     this.isRomsLoaded = false;
+    this.currentRomSet = null;
     let ctrlRom: ArrayBuffer | undefined;
     let pcmRom: ArrayBuffer | undefined;
 
@@ -182,7 +206,17 @@ export class MT32Synth {
     }
 
     this.isRomsLoaded = true;
+    this.currentRomSet = romSet;
     return true;
+  }
+
+  /**
+   * Marks cached ROM state as unloaded (used when clearing ROMs from IndexedDB).
+   */
+  public resetLoadedState(): void {
+    this.isRomsLoaded = false;
+    this.currentRomSet = null;
+    this.currentTimeSeconds = 0;
   }
 
   public connectAudio(audioCtx: AudioContext, destination: AudioNode): void {

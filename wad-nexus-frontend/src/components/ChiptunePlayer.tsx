@@ -2,6 +2,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import './ChiptunePlayer.css';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
+import { DosPlaybackModes } from './DosPlaybackModes';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 
 interface ChiptunePlayerProps {
@@ -10,22 +11,105 @@ interface ChiptunePlayerProps {
     forcedPlay?: boolean;
 }
 
+interface AdPlugModuleWithOptions {
+    Module?: {
+        ccall?: (
+            ident: string,
+            returnType: string,
+            argTypes: string[],
+            args: unknown[]
+        ) => number;
+    };
+    _assertSyncNodeReadiness?: () => void;
+}
+
+interface RawScriptNodePlayer {
+    setVolume?: (vol: number) => void;
+    _gainNode?: GainNode;
+    _node?: AudioNode;
+}
+
+function isNativeLoopChiptune(url: string): boolean {
+    const cleanPath = url.split('?')[0].split('#')[0].toLowerCase();
+    return cleanPath.endsWith('.vgm') || cleanPath.endsWith('.vgz');
+}
+
+function applyAdPlugVolume(instance: unknown, volume: number): void {
+    if (!instance) return;
+    const clamped = Math.max(0, Math.min(1, volume));
+    const player = instance as RawScriptNodePlayer;
+
+    if (typeof player.setVolume === 'function') {
+        player.setVolume(clamped);
+    }
+    if (player._gainNode?.gain) {
+        player._gainNode.gain.value = clamped;
+    }
+}
+
 export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = false }: ChiptunePlayerProps) {
-    const { 
-        registerJuergenPlayer, 
-        stopAllAudio, 
-        playbackState, 
+    const {
+        registerJuergenPlayer,
+        stopAllAudio,
+        playbackState,
         setPlaybackState,
         updateVolume,
-        setForcedPlay
+        setForcedPlay,
+        repeatMode,
+        playAllMode,
+        notifyTrackEnded
     } = useAudioPlayer();
 
     const isEngineReady = Boolean(window.ScriptNodePlayer && window.backend_AdPlug);
+    const isSingleTrackLoop = repeatMode && !playAllMode;
+    const useEndlessCxx = isSingleTrackLoop && isNativeLoopChiptune(fileUrl);
+    const isThisActive = playbackState.activeEngine === 'juergen' || playbackState.activeEngine === 'vgm';
 
     const fileUrlRef = useRef(fileUrl);
     useEffect(() => {
         fileUrlRef.current = fileUrl;
     }, [fileUrl]);
+
+    const volumeRef = useRef(playbackState.volume);
+    useEffect(() => {
+        volumeRef.current = playbackState.volume;
+    }, [playbackState.volume]);
+
+    const isSingleTrackLoopRef = useRef(isSingleTrackLoop);
+    useEffect(() => {
+        isSingleTrackLoopRef.current = isSingleTrackLoop;
+    }, [isSingleTrackLoop]);
+
+    const useEndlessCxxRef = useRef(useEndlessCxx);
+    useEffect(() => {
+        useEndlessCxxRef.current = useEndlessCxx;
+    }, [useEndlessCxx]);
+
+    const startPlaybackRef = useRef<(forcePlay?: boolean) => void>(() => {});
+
+    // Keep ScriptNodePlayer GainNode synchronized whenever volume or active playback state changes
+    useEffect(() => {
+        if (!isThisActive) return;
+        const playerInstance = window.ScriptNodePlayer?.getInstance();
+        applyAdPlugVolume(playerInstance, playbackState.volume);
+    }, [isThisActive, playbackState.isPlaying, playbackState.volume]);
+
+    // Update C++ AdPlug endless loop flag live if checkboxes change mid-playback
+    useEffect(() => {
+        if (!isThisActive || !playbackState.isPlaying) return;
+
+        const backend = window.backend_AdPlug as unknown as AdPlugModuleWithOptions;
+        try {
+            backend?.Module?.ccall?.(
+                'emu_set_options',
+                'number',
+                ['number', 'number'],
+                [useEndlessCxx ? 1 : 0, 1]
+            );
+        } catch (e) {
+            console.warn('Error updating AdPlug endless option:', e);
+        }
+    }, [isThisActive, playbackState.isPlaying, useEndlessCxx]);
 
     const stopPlayback = useCallback(() => {
         const playerInstance = window.ScriptNodePlayer?.getInstance();
@@ -33,10 +117,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         if (playerInstance) {
             try {
                 playerInstance.pause();
-                const rawInstance = playerInstance as unknown as {
-                    _gainNode?: GainNode;
-                    _node?: AudioNode;
-                };
+                const rawInstance = playerInstance as unknown as RawScriptNodePlayer;
 
                 if (rawInstance._gainNode && rawInstance._gainNode.gain) {
                     rawInstance._gainNode.gain.value = 0;
@@ -47,7 +128,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                     rawInstance._node.disconnect();
                 }
             } catch (e) {
-                console.warn("Klaida atjungiant GainNode:", e);
+                console.warn('Error disconnecting GainNode:', e);
             }
         }
 
@@ -60,10 +141,36 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         }));
     }, [setPlaybackState]);
 
+    // Cleanly stop audio if the user switches to another synth component
+    useEffect(() => {
+        return () => {
+            const playerInstance = window.ScriptNodePlayer?.getInstance();
+            if (playerInstance) {
+                try {
+                    playerInstance.pause();
+                    const rawInstance = playerInstance as unknown as RawScriptNodePlayer;
+                    if (rawInstance._gainNode?.gain) {
+                        rawInstance._gainNode.gain.value = 0;
+                        rawInstance._gainNode.disconnect();
+                    }
+                    if (rawInstance._node) {
+                        rawInstance._node.disconnect();
+                    }
+                } catch {
+                    // Ignore teardown errors
+                }
+            }
+            setPlaybackState(prev =>
+                (prev.activeEngine === 'juergen' || prev.activeEngine === 'vgm')
+                    ? { ...prev, activeEngine: null, isPlaying: false, isPaused: false, currentTime: 0 }
+                    : prev
+            );
+        };
+    }, [setPlaybackState]);
+
     const startPlayback = useCallback((forcePlay: boolean = false) => {
         if (!forcePlay && (playbackState.isPlaying || !isEngineReady)) return;
 
-        // Atgaiviname AudioContext, jei jis buvo suspenduotas
         try {
             const audioCtx = typeof window.ScriptNodePlayer?.getWebAudioContext === 'function'
                 ? window.ScriptNodePlayer.getWebAudioContext()
@@ -73,12 +180,12 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                 void audioCtx.resume();
             }
         } catch (e) {
-            console.warn("Klaida atgaivinant AudioContext:", e);
+            console.warn('Error resuming AudioContext:', e);
         }
 
         stopAllAudio('juergen');
 
-        const backend = window.backend_AdPlug;
+        const backend = window.backend_AdPlug as unknown as AdPlugModuleWithOptions;
         if (!backend) return;
 
         if (typeof backend._assertSyncNodeReadiness !== 'function') {
@@ -92,7 +199,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
 
         window.ScriptNodePlayer.createInstance(
             adapter,
-            "",
+            '',
             [],
             false,
             () => {
@@ -101,26 +208,21 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
 
                 registerJuergenPlayer(activeInstance);
 
-                // KVIETIMAS SU TEISINGA ARGUMENTŲ SEKA:
                 activeInstance.loadMusicFromURL(
-                    currentUrlToPlay,                   // 1. url
-                    { track: 0 },                       // 2. options
-                    undefined,                          // 3. onCompletion
-                    (failFile: string) => {             // 4. onFail
-                        console.error("Nepavyko užkrauti per loadMusicFromURL:", failFile);
+                    currentUrlToPlay,
+                    { track: 0, endless: useEndlessCxxRef.current },
+                    undefined,
+                    (failFile: string) => {
+                        console.error('Failed to load via loadMusicFromURL:', failFile);
                         setPlaybackState(prev => ({ ...prev, isPlaying: false }));
                     },
-                    undefined,                          // 5. onProgress
-                    (readyFile: string) => {            // 6. onTrackReadyToPlay
-                        console.log("Kūrinys paruoštas grojimui:", readyFile);
-                        
+                    undefined,
+                    () => {
                         const maxTime = activeInstance.getMaxPlaybackPosition();
-                        
-                        if (typeof activeInstance.setVolume === 'function') {
-                            activeInstance.setVolume(playbackState.volume);
-                        }
 
                         activeInstance.play();
+                        // Apply saved user volume AFTER play() creates ScriptNodePlayer's internal GainNode
+                        applyAdPlugVolume(activeInstance, volumeRef.current);
 
                         let title = fallbackTitle;
                         let author = 'Unknown Composer';
@@ -129,7 +231,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                             const info = activeInstance._backendAdapter.getSongInfoMeta();
                             const validTitle = typeof info.title === 'string' ? info.title.trim() : '';
                             const validAuthor = typeof info.author === 'string' ? info.author.trim() : '';
-                            
+
                             if (validTitle) title = validTitle;
                             if (validAuthor) author = validAuthor;
                         }
@@ -145,22 +247,46 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                     }
                 );
             },
-            (track: string) => { console.log("Track ready:", track); },
+            () => {},
             () => {
-                setPlaybackState(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
+                if (isSingleTrackLoopRef.current) {
+                    startPlaybackRef.current(true);
+                    return;
+                }
+
+                setPlaybackState(prev => ({
+                    ...prev,
+                    activeEngine: null,
+                    isPlaying: false,
+                    isPaused: false,
+                    currentTime: 0
+                }));
+                notifyTrackEnded();
             },
             undefined,
             undefined,
             4096
         );
-    }, [playbackState.isPlaying, playbackState.volume, isEngineReady, stopAllAudio, registerJuergenPlayer, setPlaybackState, fallbackTitle]);
+    }, [
+        playbackState.isPlaying,
+        isEngineReady,
+        stopAllAudio,
+        registerJuergenPlayer,
+        setPlaybackState,
+        fallbackTitle,
+        notifyTrackEnded
+    ]);
+
+    useEffect(() => {
+        startPlaybackRef.current = startPlayback;
+    }, [startPlayback]);
 
     useEffect(() => {
         if (forcedPlay && isEngineReady) {
             const timer = setTimeout(() => {
                 stopPlayback();
                 startPlayback(true);
-                setForcedPlay(false); // Nuliejame būseną po paleidimo!
+                setForcedPlay(false);
             }, 80);
 
             return () => clearTimeout(timer);
@@ -176,6 +302,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
             setPlaybackState(prev => ({ ...prev, isPaused: true }));
         } else {
             playerInstance.resume();
+            applyAdPlugVolume(playerInstance, volumeRef.current);
             setPlaybackState(prev => ({ ...prev, isPaused: false }));
         }
     }
@@ -185,8 +312,6 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         const remainingSeconds = secs % 60;
         return `${minutes}:${remainingSeconds < 10 ? '0' : ''}${remainingSeconds}`;
     };
-
-    const isThisActive = playbackState.activeEngine === 'juergen' || playbackState.activeEngine === 'vgm';
 
     return (
         <div className="dos-player-card">
@@ -232,24 +357,28 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                 />
 
                 <div className="dos-player-footer">
-                    <div className="dos-controls">
-                        {!isEngineReady ? (
-                            <button className="dos-btn" disabled style={{ color: '#555', cursor: 'not-allowed' }}>
-                                [ LOADING... ]
-                            </button>
-                        ) : (!playbackState.isPlaying || !isThisActive) ? (
-                            <button className="dos-btn" onClick={() => startPlayback(false)}>
-                                [ PLAY ]
-                            </button>
-                        ) : null}
-                        
-                        <button className="dos-btn text-red" onClick={stopPlayback}>[ STOP ]</button>
-                        
-                        {isThisActive && !playbackState.isPaused && playbackState.isPlaying ? (
-                            <button className="dos-btn text-yellow" onClick={togglePause}>[ PAUSE ]</button>
-                        ) : isThisActive && playbackState.isPaused && playbackState.isPlaying ? (
-                            <button className="dos-btn text-green" onClick={togglePause}>[ RESUME ]</button>
-                        ) : null}
+                    <div className="dos-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                        <div>
+                            {!isEngineReady ? (
+                                <button className="dos-btn" disabled style={{ color: '#555', cursor: 'not-allowed' }}>
+                                    [ LOADING... ]
+                                </button>
+                            ) : (!playbackState.isPlaying || !isThisActive) ? (
+                                <button className="dos-btn" onClick={() => startPlayback(false)}>
+                                    [ PLAY ]
+                                </button>
+                            ) : null}
+
+                            <button className="dos-btn text-red" onClick={stopPlayback}>[ STOP ]</button>
+
+                            {isThisActive && !playbackState.isPaused && playbackState.isPlaying ? (
+                                <button className="dos-btn text-yellow" onClick={togglePause}>[ PAUSE ]</button>
+                            ) : isThisActive && playbackState.isPaused && playbackState.isPlaying ? (
+                                <button className="dos-btn text-green" onClick={togglePause}>[ RESUME ]</button>
+                            ) : null}
+                        </div>
+
+                        <DosPlaybackModes />
                     </div>
 
                     <DosVolumeBar

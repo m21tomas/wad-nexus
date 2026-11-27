@@ -3,12 +3,14 @@
 import React, { useRef, useState, useCallback, useEffect } from 'react';
 import type { AdlMidi } from '../types/adlmidi';
 import { AudioPlayerContext } from './AudioPlayerContext';
-import type { ProfileType, PlaybackState, Track } from './AudioPlayerContext';
-import { MT32Synth } from '../services/MT32Synth';
+import type { ProfileType, PlaybackState, Track, EngineSwitchHandoff } from './AudioPlayerContext';
+import { mt32Synth } from '../services/MT32Synth';
+import { sc55Synth } from '../services/SC55Synth';
 
 type JuergenPlayerInstance = {
     getPlaybackPosition?: () => number;
     getMaxPlaybackPosition?: () => number;
+    seekPlaybackPosition?: (posMs: number) => void;
     pause?: () => void;
     setVolume?: (vol: number) => void;
     _gainNode?: GainNode;
@@ -23,6 +25,33 @@ const DEFAULT_TRACK: Track = {
     composer: 'Robert Prince'
 };
 
+const REPEAT_STORAGE_KEY = 'wadnexus_repeat_mode';
+const PLAY_ALL_STORAGE_KEY = 'wadnexus_play_all_mode';
+
+function readStoredBoolean(key: string): boolean {
+    try {
+        return window.localStorage.getItem(key) === 'true';
+    } catch {
+        return false;
+    }
+}
+
+function isNativeLoopChiptune(url: string): boolean {
+    const cleanPath = url.split('?')[0].split('#')[0].toLowerCase();
+    return cleanPath.endsWith('.vgm') || cleanPath.endsWith('.vgz');
+}
+
+function applyJuergenGain(player: JuergenPlayerInstance | null, volume: number): void {
+    if (!player) return;
+    const clamped = Math.max(0, Math.min(1, volume));
+    if (typeof player.setVolume === 'function') {
+        player.setVolume(clamped);
+    }
+    if (player._gainNode?.gain) {
+        player._gainNode.gain.value = clamped;
+    }
+}
+
 export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [audioContext, setAudioContext] = useState<AudioContext | null>(null);
     const [adlMidiInstance, setAdlMidiInstance] = useState<AdlMidi | null>(null);
@@ -31,9 +60,8 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const audioCtxRef = useRef<AudioContext | null>(null);
     const adlMidiRef = useRef<AdlMidi | null>(null);
     const juergenRef = useRef<JuergenPlayerInstance | null>(null);
-    const mt32Ref = useRef<MT32Synth | null>(null);
-    const mt32GainRef = useRef<GainNode | null>(null);
     const masterGainRef = useRef<GainNode | null>(null);
+    const onTrackEndedRef = useRef<(() => void) | null>(null);
 
     const [activeProfile, setActiveProfileState] = useState<ProfileType>('nuked');
     const [selectedBankId, setSelectedBankId] = useState<number>(0);
@@ -41,6 +69,46 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const [selectedTrack, setSelectedTrack] = useState<Track>(DEFAULT_TRACK);
     const [forcedPlay, setForcedPlay] = useState<boolean>(false);
+    const [engineHandoff, setEngineHandoff] = useState<EngineSwitchHandoff | null>(null);
+
+    const [repeatMode, setRepeatModeState] = useState<boolean>(() => readStoredBoolean(REPEAT_STORAGE_KEY));
+    const [playAllMode, setPlayAllModeState] = useState<boolean>(() => readStoredBoolean(PLAY_ALL_STORAGE_KEY));
+
+    const repeatModeRef = useRef<boolean>(repeatMode);
+    const playAllModeRef = useRef<boolean>(playAllMode);
+
+    useEffect(() => {
+        repeatModeRef.current = repeatMode;
+        playAllModeRef.current = playAllMode;
+    }, [repeatMode, playAllMode]);
+
+    const setRepeatMode = useCallback((enabled: boolean) => {
+        setRepeatModeState(enabled);
+        try {
+            window.localStorage.setItem(REPEAT_STORAGE_KEY, String(enabled));
+        } catch {
+            // Ignore storage errors
+        }
+    }, []);
+
+    const setPlayAllMode = useCallback((enabled: boolean) => {
+        setPlayAllModeState(enabled);
+        try {
+            window.localStorage.setItem(PLAY_ALL_STORAGE_KEY, String(enabled));
+        } catch {
+            // Ignore storage errors
+        }
+    }, []);
+
+    const registerOnTrackEnded = useCallback((handler: (() => void) | null) => {
+        onTrackEndedRef.current = handler;
+    }, []);
+
+    const notifyTrackEnded = useCallback(() => {
+        if (onTrackEndedRef.current) {
+            onTrackEndedRef.current();
+        }
+    }, []);
 
     const [playbackState, setPlaybackState] = useState<PlaybackState>({
         activeEngine: null,
@@ -51,6 +119,11 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         volume: 0.7,
         metaInfo: { title: 'UNTITLED', author: 'Unknown' }
     });
+
+    const volumeRef = useRef<number>(playbackState.volume);
+    useEffect(() => {
+        volumeRef.current = playbackState.volume;
+    }, [playbackState.volume]);
 
     const getAudioContext = useCallback(() => {
         if (!audioCtxRef.current) {
@@ -64,23 +137,34 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
         return audioCtxRef.current;
     }, []);
-    
+
     const stopAllAudio = useCallback((source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55') => {
         if (source !== 'midi' && adlMidiRef.current) {
-            try { adlMidiRef.current.stop(); } catch (e) { console.warn('Klaida stabdant MIDI:', e); }
+            try {
+                adlMidiRef.current.stop();
+            } catch (e) {
+                console.warn('Error stopping ADLMIDI:', e);
+            }
         }
 
-        if (source !== 'mt32' && mt32Ref.current) {
+        if (source !== 'mt32') {
             try {
-                // Nuvalome natas emuliatoriuje
                 for (let ch = 0; ch < 16; ch++) {
-                    mt32Ref.current.sendMidiShort(0xB0 | ch, 120, 0); // All Sound Off
-                    mt32Ref.current.sendMidiShort(0xB0 | ch, 123, 0); // All Notes Off
+                    mt32Synth.sendMidiShort(0xB0 | ch, 120, 0);
+                    mt32Synth.sendMidiShort(0xB0 | ch, 123, 0);
                 }
-                // Saugiai atjungiam nuo AudioDestination
-                mt32Ref.current.disconnect();
+                mt32Synth.disconnect();
             } catch (e) {
-                console.warn('Klaida stabdant MT-32:', e);
+                console.warn('Error stopping MT-32:', e);
+            }
+        }
+
+        if (source !== 'sc55') {
+            try {
+                sc55Synth.stopAudio();
+                sc55Synth.clearSequence();
+            } catch (e) {
+                console.warn('Error stopping SC-55:', e);
             }
         }
 
@@ -95,7 +179,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                     juergenRef.current._node.disconnect();
                 }
             } catch (e) {
-                console.warn('Klaida stabdant Jürgen variklį:', e);
+                console.warn('Error stopping AdPlug engine:', e);
             }
         }
 
@@ -110,7 +194,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             try {
                 adlMidiRef.current.close();
             } catch (e) {
-                console.warn('Klaida uždarant seną ADLMIDI:', e);
+                console.warn('Error closing previous ADLMIDI instance:', e);
             }
             adlMidiRef.current = null;
         }
@@ -141,7 +225,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             if (synthInstance.node) {
                 const nativeCtx = synthInstance.node.context as AudioContext;
                 const gainNode = nativeCtx.createGain();
-                gainNode.gain.value = playbackState.volume;
+                gainNode.gain.value = volumeRef.current;
 
                 try {
                     synthInstance.node.disconnect();
@@ -179,28 +263,27 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
             setIsReady(false);
             return null;
         }
-    }, [getAudioContext, playbackState.volume]);
+    }, [getAudioContext]);
 
     const registerJuergenPlayer = useCallback((instance: unknown) => {
         const typedInstance = instance as JuergenPlayerInstance;
         juergenRef.current = typedInstance;
         setJuergenInstance(typedInstance);
+        applyJuergenGain(typedInstance, volumeRef.current);
     }, []);
 
     const updateVolume = useCallback((newVolume: number) => {
-        setPlaybackState(prev => ({ ...prev, volume: newVolume }));
+        const clamped = Math.max(0, Math.min(1, newVolume));
+        volumeRef.current = clamped;
+        setPlaybackState(prev => ({ ...prev, volume: clamped }));
 
         if (masterGainRef.current) {
-            masterGainRef.current.gain.value = newVolume;
+            masterGainRef.current.gain.value = clamped;
         }
 
-        if (mt32GainRef.current) {
-            mt32GainRef.current.gain.value = newVolume;
-        }
+        sc55Synth.setVolume(clamped);
 
-        if (juergenRef.current && typeof juergenRef.current.setVolume === 'function') {
-            juergenRef.current.setVolume(newVolume);
-        }
+        applyJuergenGain(juergenRef.current, clamped);
     }, []);
 
     useEffect(() => {
@@ -216,28 +299,53 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                         duration: state.duration * 1000
                     }));
                     if (state.atEnd) {
-                        setPlaybackState(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
+                        adlMidiRef.current.stop();
+                        setPlaybackState(prev => ({
+                            ...prev,
+                            activeEngine: null,
+                            isPlaying: false,
+                            isPaused: false,
+                            currentTime: 0
+                        }));
+                        notifyTrackEnded();
                     }
                 } catch (e) {
                     console.warn(e);
                 }
             } else if ((playbackState.activeEngine === 'juergen' || playbackState.activeEngine === 'vgm') && juergenRef.current) {
                 try {
-                    const currentMs = juergenRef.current.getPlaybackPosition?.() || 0;
-                    const totalMs = juergenRef.current.getMaxPlaybackPosition?.() || prevDuration(playbackState.duration);
+                    const player = juergenRef.current;
+                    applyJuergenGain(player, volumeRef.current);
+
+                    const currentMs = player.getPlaybackPosition?.() || 0;
+                    const totalMs = player.getMaxPlaybackPosition?.() || prevDuration(playbackState.duration);
+                    const isSingleTrackLoop = repeatModeRef.current && !playAllModeRef.current;
+                    const isNativeLoop = isSingleTrackLoop && isNativeLoopChiptune(selectedTrack.url);
+
+                    const displayMs = isNativeLoop && totalMs > 0
+                        ? (currentMs % totalMs)
+                        : (totalMs > 0 ? Math.min(currentMs, totalMs) : currentMs);
+
                     setPlaybackState(prev => ({
                         ...prev,
-                        currentTime: Math.floor(currentMs / 1000),
+                        currentTime: Math.floor(displayMs / 1000),
                         duration: totalMs
                     }));
                 } catch (e) {
                     console.warn(e);
                 }
             }
-        }, 150);
+        }, 120);
 
         return () => clearInterval(timer);
-    }, [playbackState.isPlaying, playbackState.isPaused, playbackState.activeEngine, playbackState.duration]);
+    }, [
+        playbackState.isPlaying,
+        playbackState.isPaused,
+        playbackState.activeEngine,
+        playbackState.duration,
+        selectedTrack.url,
+        notifyTrackEnded
+    ]);
 
     return (
         <AudioPlayerContext.Provider
@@ -258,7 +366,15 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 selectedTrack,
                 setSelectedTrack,
                 forcedPlay,
-                setForcedPlay
+                setForcedPlay,
+                engineHandoff,
+                setEngineHandoff,
+                repeatMode,
+                setRepeatMode,
+                playAllMode,
+                setPlayAllMode,
+                registerOnTrackEnded,
+                notifyTrackEnded
             }}
         >
             {children}

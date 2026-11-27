@@ -26,6 +26,11 @@ export interface Track {
     composer: string;
 }
 
+export interface EngineSwitchHandoff {
+    seekSeconds: number;
+    autoPlay: boolean;
+}
+
 export interface AudioPlayerContextType {
     audioContext: AudioContext | null;
     adlMidiInstance: AdlMidi | null;
@@ -37,13 +42,21 @@ export interface AudioPlayerContextType {
     playbackState: PlaybackState;
     initAdlMidiEngine: (profile?: ProfileType) => Promise<AdlMidi | null>;
     registerJuergenPlayer: (instance: unknown) => void;
-    stopAllAudio: (source?: 'midi' | 'juergen' | 'vgm' | 'mt32'| 'sc55') => void;
+    stopAllAudio: (source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55') => void;
     setPlaybackState: React.Dispatch<React.SetStateAction<PlaybackState>>;
     updateVolume: (newVolume: number) => void;
     selectedTrack: Track;
     setSelectedTrack: (track: Track) => void;
     forcedPlay: boolean;
     setForcedPlay: (forced: boolean) => void;
+    engineHandoff: EngineSwitchHandoff | null;
+    setEngineHandoff: (handoff: EngineSwitchHandoff | null) => void;
+    repeatMode: boolean;
+    setRepeatMode: (enabled: boolean) => void;
+    playAllMode: boolean;
+    setPlayAllMode: (enabled: boolean) => void;
+    registerOnTrackEnded: (handler: (() => void) | null) => void;
+    notifyTrackEnded: () => void;
 }
 
 export const AudioPlayerContext = createContext<AudioPlayerContextType | null>(null);

@@ -2,10 +2,10 @@
     font-family: 'Courier New', Courier, monospace;
     background-color: #000000;
     color: #aaaaaa;
-    width: 100%;             /* Leidžia prisitaikyt prie kairio šono pločio */
-    max-width: 100%;         /* PAKEISTA: kad neperaugtų tėviniame konteineryje likusios vietos */
-    margin: 15px auto 0 auto; /* Prideda tvarkingą tarpą viršuje nuo dainų sąrašo */
-    box-sizing: border-box;  /* Įskaičiuoja paddingus ir rėmelius į bendrą plotį */
+    width: 100%;
+    max-width: 100%;
+    margin: 15px auto 0 auto;
+    box-sizing: border-box;
 }
 
 /* Imitation of a double frame using box shadows and borders */
@@ -69,25 +69,19 @@
     text-shadow: 0 0 5px rgba(0, 255, 255, 0.7);
 }
 
-/* Spalvų akcentai iš DOS eros */
+/* DOS era color accents */
 .text-green { color: #00ff00; }
 .text-yellow { color: #ffff00; }
-.text-cyan { color: #00ffff;}
+.text-cyan { color: #00ffff; }
 .text-red { color: #ff5555; }
 
-/* Blinking text, like in old terminals */
 .text-blink {
     color: #ff0000;
-    animation: dosBlink 1s infinite;
-}
-
-@keyframes dosBlink {
-    0% { opacity: 1; }
-    50% { opacity: 0; }
-    100% { opacity: 1; }
 }
 
 .dos-controls {
+    flex: 1;
+    min-width: 0;
     text-align: center;
 }
 
@@ -101,7 +95,7 @@
     padding: 5px 15px;
 }
 
-.dos-btn:hover {
+.dos-btn:hover:not(:disabled) {
     background-color: #aaaaaa;
     color: #000000;
 }
@@ -159,7 +153,7 @@
 .dos-block.active {
     background-color: #00ff00;
     border-color: #00ff00;
-    box-shadow: 0 0 4px #00ff00; 
+    box-shadow: 0 0 4px #00ff00;
 }
 
 /* Inactive (unlit) plate - Dark gray with green tint */
@@ -170,28 +164,29 @@
 
 /* Mouseover effect when a track is playing */
 .dos-progress-container:not(.disabled) .dos-blocks-wrapper:hover {
-    border-color: #00ff00; /* The border illuminated in green. */
+    border-color: #00ff00;
 }
 
-/* A new container that divides the bottom into two parts */
+/* Footer container dividing controls and master volume */
 .dos-player-footer {
     display: flex;
     justify-content: space-between;
-    align-items: flex-end; /* Align bottom */
+    align-items: flex-end;
+    gap: 28px;
     width: 100%;
     margin-top: 15px;
 }
 
-/* Volume control outer container (No frames and no background!) */
+/* Volume control outer container */
 .dos-volume-wrapper {
     display: flex;
     flex-direction: column;
     font-family: 'Courier New', Courier, monospace;
-    background-color: transparent; /* No background */
-    border: none;                  /* No borders */
+    background-color: transparent;
+    border: none;
     padding: 0;
     margin: 0;
-    min-width: 280px;              /* Limit the width so it doesn't stretch across the entire page */
+    min-width: 280px;
 }
 
 .dos-volume-panel {
@@ -218,7 +213,7 @@
 }
 
 .dos-volume-percentage {
-    color: #ffff00; 
+    color: #ffff00;
     font-weight: bold;
     font-size: 0.9rem;
 }
@@ -243,14 +238,13 @@
     user-select: none;
 }
 
-/* Clickable the MIN and MAX buttons */
+/* Clickable MIN and MAX buttons */
 .dos-volume-limit.clickable {
     cursor: pointer;
     transition: color 0.1s ease;
-    padding: 0 4px; /* Small zone for easier clicking */
+    padding: 0 4px;
 }
 
-/* Effect when hovering over MIN / MAX */
 .dos-volume-limit.clickable:hover {
     color: #ffff00;
     text-shadow: 0 0 3px #ffff00;
@@ -258,10 +252,10 @@
 
 /* Scroll bar style from retro symbols */
 .dos-volume-bar {
-    display: inline-block; /* The width of the element will ideally match only the width of your characters! */
-    font-size: 1.2rem;     /* Block size */
+    display: inline-block;
+    font-size: 1.2rem;
     line-height: 1;
-    letter-spacing: 1px;   /* Minimal retro spacing between blocks */
+    letter-spacing: 1px;
     cursor: pointer;
     user-select: none;
     padding: 2px 4px;

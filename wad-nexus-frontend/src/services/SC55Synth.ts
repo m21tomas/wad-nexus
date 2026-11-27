@@ -83,7 +83,6 @@ function extractSmfSysExAndProgramEvents(buffer: ArrayBuffer): ScheduledMidiEven
   const extracted: ScheduledMidiEvent[] = [];
 
   if (bytes.length < 14) return extracted;
-  // Verify "MThd"
   if (bytes[0] !== 0x4d || bytes[1] !== 0x54 || bytes[2] !== 0x68 || bytes[3] !== 0x64) {
     return extracted;
   }
@@ -153,7 +152,6 @@ function extractSmfSysExAndProgramEvents(buffer: ArrayBuffer): ScheduledMidiEven
       }
 
       if (status === 0xff) {
-        // Meta event
         if (cursor >= chunkEnd) break;
         const metaType = bytes[cursor++];
         const lenInfo = readVarLen(cursor, chunkEnd);
@@ -164,7 +162,6 @@ function extractSmfSysExAndProgramEvents(buffer: ArrayBuffer): ScheduledMidiEven
         }
         cursor += lenInfo.value;
       } else if (status === 0xf0 || status === 0xf7) {
-        // SysEx event
         const lenInfo = readVarLen(cursor, chunkEnd);
         cursor = lenInfo.nextPos;
         const payloadEnd = Math.min(chunkEnd, cursor + lenInfo.value);
@@ -202,7 +199,7 @@ function extractSmfSysExAndProgramEvents(buffer: ArrayBuffer): ScheduledMidiEven
 
   let lastTick = 0;
   let elapsedSeconds = 0;
-  let currentMicrosPerQuarter = 500000; // Default 120 BPM
+  let currentMicrosPerQuarter = 500000;
 
   for (const ev of rawEvents) {
     const deltaTicks = ev.tick - lastTick;
@@ -242,6 +239,7 @@ export class SC55Synth {
   private durationSeconds = 0;
   private onEndedCallback: (() => void) | null = null;
   private hasNotifiedEnded = false;
+  private loopSingleTrack = false;
 
   // Optional raw WAV debug capture state
   private captureChunks: Float32Array[] = [];
@@ -263,6 +261,13 @@ export class SC55Synth {
   }
 
   /**
+   * Returns true if WASM is initialized and the requested ROM set is already loaded in memory.
+   */
+  public isReadyForSet(romSet: SC55RomSetType): boolean {
+    return this.isInitialized && this.isLoaded && this.currentRomSet === romSet;
+  }
+
+  /**
    * Registers a callback invoked when the loaded MIDI sequence finishes playing.
    */
   public setOnEnded(callback: (() => void) | null): void {
@@ -270,8 +275,15 @@ export class SC55Synth {
   }
 
   /**
-     * Returns a read-only pointer and geometry metadata for the emulated 741x268 LCD buffer.
-     */
+   * Enables or disables sample-accurate seamless single-track looping without audio gaps.
+   */
+  public setLoopSingleTrack(enabled: boolean): void {
+    this.loopSingleTrack = enabled;
+  }
+
+  /**
+   * Returns a read-only pointer and geometry metadata for the emulated 741x268 LCD buffer.
+   */
   public getLcdBufferInfo(): SC55LcdBufferInfo | null {
     if (!this.isInitialized || !this.isLoaded || !this.module) {
       return null;
@@ -300,8 +312,8 @@ export class SC55Synth {
   }
 
   /**
-     * Presses a hardware front-panel button bit in `mcu.button_pressed`.
-     */
+   * Presses a hardware front-panel button bit in `mcu.button_pressed`.
+   */
   public pressButton(buttonId: SC55ButtonId): void {
     if (!this.isInitialized || !this.isLoaded || !this.module) return;
     this.module._sc55_press_button(buttonId);
@@ -340,7 +352,7 @@ export class SC55Synth {
    */
   public getCurrentTimeSeconds(): number {
     const sampleRate = this.getNativeSampleRate();
-    return this.renderedFrames / sampleRate;
+    return Math.max(0, this.renderedFrames / sampleRate);
   }
 
   /**
@@ -386,7 +398,6 @@ export class SC55Synth {
           }
           return path;
         },
-        // Suppress noisy [Debug] firmware register logs that stall React DevTools
         printErr: (text: string) => {
           if (!text.startsWith('[Debug]')) {
             console.warn('[SC-55]', text);
@@ -408,8 +419,6 @@ export class SC55Synth {
 
   /**
    * Identifies the type of ROM buffer provided.
-   * @param buffer The ArrayBuffer containing the ROM data.
-   * @returns The identified ROM type or 0 if unrecognized.
    */
   async identifyRomBuffer(buffer: ArrayBuffer): Promise<number> {
     if (!this.isInitialized || !this.module) {
@@ -435,15 +444,12 @@ export class SC55Synth {
 
   /**
    * Loads the required ROM files for either v1.21 (MK1) or mkII (MK2) into the emulator.
-   * Checks browser IndexedDB first, then falls back to fetching from `/sc55/...`.
-   * Returns `true` if ROMs were loaded and verified, or `false` if ROM files are missing.
    */
   public async loadRoms(romSet: SC55RomSetType = 'mkI'): Promise<boolean> {
     if (!this.isInitialized || !this.module) {
       throw new Error('SC55Synth must be initialized before loading ROMs.');
     }
 
-    // Ensure AudioContext will be recreated if switching between 32000 Hz (v1.21) and 33075 Hz (mkII)
     const targetRate = this.getNativeSampleRate(romSet);
     if (this.audioCtx && this.audioCtx.sampleRate !== targetRate) {
       this.stopAudio();
@@ -453,10 +459,8 @@ export class SC55Synth {
     this.currentRomSet = romSet;
     const basePath = romSet === 'mkII' ? '/sc55/mkII' : '/sc55/sc55_v1.21';
 
-    // Check if user has already cached this ROM set in browser IndexedDB
     const cachedBuffers = await sc55RomStorage.getRomSetBuffers(romSet);
 
-    // Map each ROM binary to its exact C++ RomLocation slot
     const romFiles: RomFileMapping[] = romSet === 'mkII'
       ? [
         { fileName: 'rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
@@ -478,13 +482,11 @@ export class SC55Synth {
     for (const { fileName, locationIndex } of romFiles) {
       let arrayBuffer: ArrayBuffer | undefined = cachedBuffers?.[fileName];
 
-      // Fallback to hosted/local `/sc55/` assets if not present in IndexedDB
       if (!arrayBuffer) {
         const url = `${basePath}/${fileName}`;
         const response = await fetch(url);
         const contentType = response.headers.get('content-type') ?? '';
 
-        // On Render/Vite SPA static hosts, missing files return 404 or index.html (text/html)
         if (!response.ok || contentType.includes('text/html')) {
           return false;
         }
@@ -534,7 +536,6 @@ export class SC55Synth {
     const midi = new Midi(arrayBuffer);
     const scheduled: ScheduledMidiEvent[] = [];
 
-    // Extract raw SysEx and exact-timestamp Program Changes from SMF binary
     let smfMetaEvents: ScheduledMidiEvent[] = [];
     try {
       smfMetaEvents = extractSmfSysExAndProgramEvents(arrayBuffer);
@@ -606,7 +607,6 @@ export class SC55Synth {
     this.durationSeconds = midi.duration;
     this.hasNotifiedEnded = false;
 
-    // Reset synthesizer to clean GS defaults before playback begins
     this.systemReset(1);
 
     return {
@@ -634,7 +634,6 @@ export class SC55Synth {
       const status = ev.raw[0];
 
       if (status === 0xf0) {
-        // Replay SysEx state changes (e.g. GS Reset, Drum Map, Reverb/Chorus macros) in order
         this.sendMidiMessage(ev.raw);
       } else {
         const msgType = status & 0xf0;
@@ -682,7 +681,6 @@ export class SC55Synth {
     const AudioContextClass =
       window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-    // Request native hardware sample rate: 32,000 Hz (v1.21) or 33,075 Hz (mkII)
     this.audioCtx = new AudioContextClass({ sampleRate: emuSampleRate });
 
     if (this.audioCtx.state === 'suspended') {
@@ -692,7 +690,6 @@ export class SC55Synth {
     const bufferSize = 4096;
     this.scriptNode = this.audioCtx.createScriptProcessor(bufferSize, 0, 2);
 
-    // Transparent safety brickwall limiter to prevent rare polyphonic peaks from clipping
     this.limiterNode = this.audioCtx.createDynamicsCompressor();
     this.limiterNode.threshold.value = -1.0;
     this.limiterNode.knee.value = 6.0;
@@ -703,7 +700,6 @@ export class SC55Synth {
     this.gainNode = this.audioCtx.createGain();
     this.gainNode.gain.value = this.currentVolume;
 
-    // Allocate enough WASM heap memory to accommodate both 32000 Hz and 33075 Hz rates
     const maxNativeFrames = Math.ceil(bufferSize * (33075 / Math.min(32000, this.audioCtx.sampleRate))) + 256;
     const maxFloats = maxNativeFrames * 2;
 
@@ -726,7 +722,6 @@ export class SC55Synth {
       const nativeFramesNeeded = Math.round(frameCount * (emuSampleRate / this.audioCtx.sampleRate));
       let framesProcessed = 0;
 
-      // Render sample-accurate blocks split at exact MIDI event timestamps
       while (framesProcessed < nativeFramesNeeded) {
         const currentTimeSec = (this.renderedFrames + framesProcessed) / emuSampleRate;
 
@@ -738,12 +733,35 @@ export class SC55Synth {
           this.eventIndex++;
         }
 
+        // Seamless zero-gap continuous loop when single-track repeat is active
+        if (
+          this.loopSingleTrack &&
+          this.events.length > 0 &&
+          this.eventIndex >= this.events.length &&
+          this.durationSeconds > 0 &&
+          currentTimeSec >= this.durationSeconds
+        ) {
+          for (let ch = 0; ch < 16; ch++) {
+            this.sendMidiMessage(new Uint8Array([0xb0 | ch, 123, 0]));
+          }
+          this.renderedFrames = -framesProcessed;
+          this.eventIndex = 0;
+          this.hasNotifiedEnded = false;
+          continue;
+        }
+
         let framesToRender = nativeFramesNeeded - framesProcessed;
         if (this.eventIndex < this.events.length) {
           const nextEventFrame = Math.ceil(this.events[this.eventIndex].time * emuSampleRate);
           const framesUntilNext = Math.max(1, nextEventFrame - (this.renderedFrames + framesProcessed));
           if (framesUntilNext < framesToRender) {
             framesToRender = framesUntilNext;
+          }
+        } else if (this.loopSingleTrack && this.durationSeconds > 0) {
+          const endFrame = Math.ceil(this.durationSeconds * emuSampleRate);
+          const framesUntilEnd = Math.max(1, endFrame - (this.renderedFrames + framesProcessed));
+          if (framesUntilEnd < framesToRender) {
+            framesToRender = framesUntilEnd;
           }
         }
 
@@ -784,7 +802,6 @@ export class SC55Synth {
           outputR[i] = heapF32[baseIndex + i * 2 + 1];
         }
       } else {
-        // Linear interpolation resampling only if browser overrides requested hardware rate
         const step = (framesProcessed - 1) / Math.max(1, frameCount - 1);
         for (let i = 0; i < frameCount; i++) {
           const srcPos = i * step;
@@ -804,6 +821,7 @@ export class SC55Synth {
 
       // Allow 1.5s of reverb/cymbal decay tail after the final MIDI event before signaling completion
       if (
+        !this.loopSingleTrack &&
         this.events.length > 0 &&
         this.eventIndex >= this.events.length &&
         !this.hasNotifiedEnded &&

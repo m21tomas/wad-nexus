@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Midi } from '@tonejs/midi';
-import { MT32Synth } from '../services/MT32Synth';
+import { mt32Synth } from '../services/MT32Synth';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import { detectMidiMode, type MidiPlaybackMode } from '../services/midiDetector';
 import {
@@ -11,6 +11,7 @@ import {
 import { MT32RomDropzone } from './MT32RomDropzone';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
+import { DosPlaybackModes } from './DosPlaybackModes';
 import './ChiptunePlayer.css';
 
 interface Mt32PlayerProps {
@@ -37,23 +38,37 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         playbackState,
         setPlaybackState,
         updateVolume,
-        setForcedPlay
+        setForcedPlay,
+        engineHandoff,
+        setEngineHandoff,
+        repeatMode,
+        playAllMode,
+        notifyTrackEnded
     } = useAudioPlayer();
 
     const [romSet, setRomSet] = useState<MT32RomSetType>('mt32');
     const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
-    const [isLoadingRom, setIsLoadingRom] = useState<boolean>(false);
+    const [isLoadingRom, setIsLoadingRom] = useState<boolean>(true);
     const [romInventory, setRomInventory] = useState<MT32RomInventoryStatus | null>(null);
     const [romBootError, setRomBootError] = useState<string | null>(null);
 
-    const mt32SynthRef = useRef<MT32Synth | null>(null);
     const timerRef = useRef<number | null>(null);
     const gainNodeRef = useRef<GainNode | null>(null);
+    const isMountedRef = useRef<boolean>(true);
 
     const parsedEventsRef = useRef<MidiEvent[]>([]);
     const eventIndexRef = useRef<number>(0);
     const startTimeRef = useRef<number>(0);
     const pausedTimeRef = useRef<number>(0);
+    const durationSecondsRef = useRef<number>(0);
+
+    const repeatModeRef = useRef<boolean>(repeatMode);
+    const playAllModeRef = useRef<boolean>(playAllMode);
+
+    useEffect(() => {
+        repeatModeRef.current = repeatMode;
+        playAllModeRef.current = playAllMode;
+    }, [repeatMode, playAllMode]);
 
     const [lcdDisplay, setLcdDisplay] = useState<string>('ROLAND MT-32 READY');
     const [lcdStatus, setLcdStatus] = useState<string>('READY');
@@ -62,9 +77,9 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
     const parseMt32LcdText = (bytes: Uint8Array): string | null => {
         for (let i = 0; i < bytes.length - 8; i++) {
             if (
-                bytes[i] === 0x41 &&         // Roland ID
-                bytes[i + 2] === 0x16 &&     // MT-32 Model ID
-                bytes[i + 3] === 0x12        // Command ID (Data set)
+                bytes[i] === 0x41 &&
+                bytes[i + 2] === 0x16 &&
+                bytes[i + 3] === 0x12
             ) {
                 const addr1 = bytes[i + 4];
                 const addr2 = bytes[i + 5];
@@ -95,8 +110,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         return null;
     };
 
-    const handleSysEx = useCallback((synth: MT32Synth, bytes: Uint8Array) => {
-        synth.sendSysEx(bytes);
+    const handleSysEx = useCallback((bytes: Uint8Array) => {
+        mt32Synth.sendSysEx(bytes);
         const lcdText = parseMt32LcdText(bytes);
         if (lcdText) {
             setLcdDisplay(lcdText);
@@ -111,18 +126,18 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         ]);
     }, []);
 
-    const silenceAllNotes = useCallback((synth: MT32Synth) => {
+    const silenceAllNotes = useCallback(() => {
         for (let ch = 0; ch < 16; ch++) {
-            synth.sendMidiShort(0xB0 | ch, 64, 0);
-            synth.sendMidiShort(0xB0 | ch, 120, 0);
-            synth.sendMidiShort(0xB0 | ch, 121, 0);
-            synth.sendMidiShort(0xB0 | ch, 123, 0);
+            mt32Synth.sendMidiShort(0xB0 | ch, 64, 0);
+            mt32Synth.sendMidiShort(0xB0 | ch, 120, 0);
+            mt32Synth.sendMidiShort(0xB0 | ch, 121, 0);
+            mt32Synth.sendMidiShort(0xB0 | ch, 123, 0);
         }
     }, []);
 
-    const resetMt32State = useCallback((synth: MT32Synth, targetSet: MT32RomSetType) => {
-        silenceAllNotes(synth);
-        handleSysEx(synth, createMt32ResetSysEx());
+    const resetMt32State = useCallback((targetSet: MT32RomSetType) => {
+        silenceAllNotes();
+        handleSysEx(createMt32ResetSysEx());
         setLcdDisplay(targetSet === 'cm32l' ? 'ROLAND CM-32L READY' : 'ROLAND MT-32 READY');
     }, [silenceAllNotes, createMt32ResetSysEx, handleSysEx]);
 
@@ -199,10 +214,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             timerRef.current = null;
         }
 
-        if (mt32SynthRef.current) {
-            silenceAllNotes(mt32SynthRef.current);
-            mt32SynthRef.current.disconnect();
-        }
+        silenceAllNotes();
+        mt32Synth.disconnect();
 
         if (gainNodeRef.current) {
             try {
@@ -215,6 +228,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         parsedEventsRef.current = [];
         eventIndexRef.current = 0;
         pausedTimeRef.current = 0;
+        durationSecondsRef.current = 0;
+        mt32Synth.setCurrentTimeSeconds(0);
 
         setPlaybackState(prev => ({
             ...prev,
@@ -225,22 +240,28 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         }));
     }, [setPlaybackState, silenceAllNotes]);
 
-    const loadRomsForSet = useCallback(async (targetRomSet: MT32RomSetType) => {
+    const loadRomsForSet = useCallback(async (targetRomSet: MT32RomSetType, forceReload = false) => {
         setIsLoadingRom(true);
-        setIsEngineReady(false);
         setRomBootError(null);
 
         try {
             const inventory = await mt32RomStorage.getInventoryStatus();
+            if (!isMountedRef.current) return;
             setRomInventory(inventory);
 
-            if (!mt32SynthRef.current) {
-                const synth = new MT32Synth();
-                await synth.initialize(audioContext?.sampleRate ?? 44100);
-                mt32SynthRef.current = synth;
+            await mt32Synth.initialize(audioContext?.sampleRate ?? 44100);
+
+            if (!forceReload && mt32Synth.isReadyForSet(targetRomSet)) {
+                setIsEngineReady(true);
+                setLcdDisplay(targetRomSet === 'cm32l' ? 'ROLAND CM-32L READY' : 'ROLAND MT-32 READY');
+                setLcdStatus(`${targetRomSet === 'cm32l' ? 'CM-32L' : 'MT-32'} READY`);
+                return;
             }
 
-            const loaded = await mt32SynthRef.current.loadRoms(targetRomSet);
+            setIsEngineReady(false);
+            const loaded = await mt32Synth.loadRoms(targetRomSet);
+            if (!isMountedRef.current) return;
+
             if (!loaded) {
                 setIsEngineReady(false);
                 setLcdStatus('ROM REQUIRED — DROP .ZIP OR .ROM FILES');
@@ -256,13 +277,16 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
             await mt32RomStorage.clearAllRoms();
             const clearedInventory = await mt32RomStorage.getInventoryStatus();
+            if (!isMountedRef.current) return;
             setRomInventory(clearedInventory);
 
             setRomBootError(msg);
             setIsEngineReady(false);
             setLcdStatus('ROM LOAD / CHECKSUM ERROR');
         } finally {
-            setIsLoadingRom(false);
+            if (isMountedRef.current) {
+                setIsLoadingRom(false);
+            }
         }
     }, [audioContext]);
 
@@ -273,7 +297,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             romSet === 'cm32l' ? updated.cm32lReady : updated.mt32Ready;
 
         if (isSelectedSetReady) {
-            await loadRomsForSet(romSet);
+            await loadRomsForSet(romSet, true);
         }
     }, [romSet, loadRomsForSet]);
 
@@ -282,30 +306,26 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
         stopPlayback();
         await mt32RomStorage.clearAllRoms();
-        await loadRomsForSet(romSet);
+        mt32Synth.resetLoadedState();
+        await loadRomsForSet(romSet, true);
     }, [isLoadingRom, romSet, loadRomsForSet, stopPlayback]);
 
     useEffect(() => {
-        let isMounted = true;
-
-        const initEngine = async () => {
-            if (isMounted) {
-                await loadRomsForSet(romSet);
-            }
-        };
-
-        void initEngine();
+        isMountedRef.current = true;
+        const initTimer = window.setTimeout(() => {
+            void loadRomsForSet(romSet);
+        }, 0);
 
         return () => {
-            isMounted = false;
+            window.clearTimeout(initTimer);
+            isMountedRef.current = false;
             if (timerRef.current) {
                 clearInterval(timerRef.current);
                 timerRef.current = null;
             }
-            if (mt32SynthRef.current) {
-                silenceAllNotes(mt32SynthRef.current);
-                mt32SynthRef.current.disconnect();
-            }
+            silenceAllNotes();
+            mt32Synth.disconnect();
+            mt32Synth.setCurrentTimeSeconds(0);
             if (gainNodeRef.current) {
                 try {
                     gainNodeRef.current.disconnect();
@@ -313,6 +333,11 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                     // Ignore disconnect errors
                 }
             }
+            setPlaybackState(prev =>
+                prev.activeEngine === 'mt32'
+                    ? { ...prev, activeEngine: null, isPlaying: false, isPaused: false, currentTime: 0 }
+                    : prev
+            );
         };
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -343,12 +368,11 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         };
     }, [stopPlayback]);
 
-    const handleSeek = useCallback((targetSeconds: number) => {
-        const synth = mt32SynthRef.current;
+    const applySeekPosition = useCallback((targetSeconds: number) => {
         const events = parsedEventsRef.current;
-        if (!synth || events.length === 0) return;
+        if (events.length === 0) return;
 
-        silenceAllNotes(synth);
+        silenceAllNotes();
 
         let newIdx = 0;
         const lastProgramChanges = new Map<number, number>();
@@ -359,7 +383,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             const channel = ev.raw[0] & 0x0f;
 
             if (ev.type === 'sysEx' && ev.bytes && ev.time === 0) {
-                handleSysEx(synth, ev.bytes);
+                handleSysEx(ev.bytes);
             } else if (ev.type === 'programChange') {
                 lastProgramChanges.set(channel, ev.raw[1]);
             } else if (ev.type === 'cc') {
@@ -370,22 +394,95 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         }
 
         lastProgramChanges.forEach((prog, channel) => {
-            synth.sendMidiShort(0xC0 | channel, prog, 0);
+            mt32Synth.sendMidiShort(0xC0 | channel, prog, 0);
         });
 
         lastCC.forEach((raw) => {
-            synth.sendMidiShort(raw[0], raw[1], raw[2] || 0);
+            mt32Synth.sendMidiShort(raw[0], raw[1], raw[2] || 0);
         });
 
         eventIndexRef.current = newIdx;
         pausedTimeRef.current = targetSeconds;
         startTimeRef.current = Date.now() - (targetSeconds * 1000);
+        mt32Synth.setCurrentTimeSeconds(targetSeconds);
+    }, [silenceAllNotes, handleSysEx]);
+
+    const handleSeek = useCallback((targetSeconds: number) => {
+        if (parsedEventsRef.current.length === 0) return;
+        applySeekPosition(targetSeconds);
 
         setPlaybackState(prev => ({
             ...prev,
-            currentTime: targetSeconds
+            currentTime: Math.floor(targetSeconds)
         }));
-    }, [setPlaybackState, silenceAllNotes, handleSysEx]);
+    }, [applySeekPosition, setPlaybackState]);
+
+    const startSchedulerTimer = useCallback(() => {
+        if (timerRef.current) {
+            clearInterval(timerRef.current);
+        }
+
+        timerRef.current = window.setInterval(() => {
+            const elapsed = (Date.now() - startTimeRef.current) / 1000;
+            mt32Synth.setCurrentTimeSeconds(elapsed);
+
+            while (
+                eventIndexRef.current < parsedEventsRef.current.length &&
+                parsedEventsRef.current[eventIndexRef.current].time <= elapsed
+            ) {
+                const ev = parsedEventsRef.current[eventIndexRef.current];
+                if (ev.type === 'sysEx' && ev.bytes) {
+                    handleSysEx(ev.bytes);
+                } else {
+                    mt32Synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
+                }
+                eventIndexRef.current++;
+            }
+
+            const totalSec = durationSecondsRef.current;
+            const isSingleTrackLoop = repeatModeRef.current && !playAllModeRef.current;
+
+            // Seamless continuous loop without resetting synth reverb or reloading MIDI
+            if (
+                isSingleTrackLoop &&
+                parsedEventsRef.current.length > 0 &&
+                eventIndexRef.current >= parsedEventsRef.current.length &&
+                totalSec > 0 &&
+                elapsed >= totalSec
+            ) {
+                const overflow = elapsed - totalSec;
+                for (let ch = 0; ch < 16; ch++) {
+                    mt32Synth.sendMidiShort(0xB0 | ch, 123, 0);
+                }
+                eventIndexRef.current = 0;
+                startTimeRef.current = Date.now() - overflow * 1000;
+                mt32Synth.setCurrentTimeSeconds(overflow);
+
+                while (
+                    eventIndexRef.current < parsedEventsRef.current.length &&
+                    parsedEventsRef.current[eventIndexRef.current].time <= overflow
+                ) {
+                    const ev = parsedEventsRef.current[eventIndexRef.current];
+                    if (ev.type === 'sysEx' && ev.bytes) {
+                        handleSysEx(ev.bytes);
+                    } else {
+                        mt32Synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
+                    }
+                    eventIndexRef.current++;
+                }
+
+                setPlaybackState(prev => ({ ...prev, currentTime: Math.floor(overflow) }));
+                return;
+            }
+
+            setPlaybackState(prev => ({ ...prev, currentTime: Math.floor(elapsed) }));
+
+            if (eventIndexRef.current >= parsedEventsRef.current.length && elapsed >= totalSec) {
+                stopPlayback();
+                notifyTrackEnded();
+            }
+        }, 15);
+    }, [handleSysEx, setPlaybackState, stopPlayback, notifyTrackEnded]);
 
     const handlePause = useCallback(() => {
         if (timerRef.current) {
@@ -393,11 +490,11 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             timerRef.current = null;
         }
 
-        if (mt32SynthRef.current) {
-            silenceAllNotes(mt32SynthRef.current);
-        }
+        silenceAllNotes();
 
-        pausedTimeRef.current = (Date.now() - startTimeRef.current) / 1000;
+        const elapsed = (Date.now() - startTimeRef.current) / 1000;
+        pausedTimeRef.current = elapsed;
+        mt32Synth.setCurrentTimeSeconds(elapsed);
 
         setPlaybackState(prev => ({
             ...prev,
@@ -407,12 +504,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
     }, [setPlaybackState, silenceAllNotes]);
 
     const handleResume = useCallback(() => {
-        const synth = mt32SynthRef.current;
-        if (!synth || parsedEventsRef.current.length === 0) return;
-
-        if (timerRef.current) {
-            clearInterval(timerRef.current);
-        }
+        if (parsedEventsRef.current.length === 0) return;
 
         startTimeRef.current = Date.now() - (pausedTimeRef.current * 1000);
 
@@ -422,29 +514,11 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             isPaused: false
         }));
 
-        timerRef.current = window.setInterval(() => {
-            const elapsed = (Date.now() - startTimeRef.current) / 1000;
+        startSchedulerTimer();
+    }, [setPlaybackState, startSchedulerTimer]);
 
-            while (eventIndexRef.current < parsedEventsRef.current.length && parsedEventsRef.current[eventIndexRef.current].time <= elapsed) {
-                const ev = parsedEventsRef.current[eventIndexRef.current];
-                if (ev.type === 'sysEx' && ev.bytes) {
-                    handleSysEx(synth, ev.bytes);
-                } else {
-                    synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
-                }
-                eventIndexRef.current++;
-            }
-
-            setPlaybackState(prev => ({ ...prev, currentTime: Math.floor(elapsed) }));
-
-            if (eventIndexRef.current >= parsedEventsRef.current.length) {
-                stopPlayback();
-            }
-        }, 20);
-    }, [setPlaybackState, stopPlayback, handleSysEx]);
-
-    const startPlayback = useCallback(async () => {
-        if (!isEngineReady || isLoadingRom || !mt32SynthRef.current) return;
+    const startPlayback = useCallback(async (initialSeekSeconds = 0, startPaused = false) => {
+        if (!isEngineReady || isLoadingRom) return;
 
         if (timerRef.current) {
             clearInterval(timerRef.current);
@@ -462,7 +536,6 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             await ctx.resume();
         }
 
-        const synth = mt32SynthRef.current;
         if (!gainNodeRef.current) {
             const newGain = ctx.createGain();
             newGain.gain.value = playbackState.volume;
@@ -471,52 +544,44 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             gainNodeRef.current.gain.value = playbackState.volume;
         }
 
-        synth.connectAudio(ctx, gainNodeRef.current);
+        mt32Synth.connectAudio(ctx, gainNodeRef.current);
         gainNodeRef.current.connect(ctx.destination);
 
         try {
             const response = await fetch(fileUrl);
             const arrayBuffer = await response.arrayBuffer();
+            if (!isMountedRef.current) return;
 
             const detectedMode = detectMidiMode(arrayBuffer);
             setMidiMode(detectedMode);
 
             const { events, duration, title } = parseMidiEvents(arrayBuffer);
 
+            resetMt32State(romSet);
             parsedEventsRef.current = events;
             eventIndexRef.current = 0;
-            pausedTimeRef.current = 0;
-            startTimeRef.current = Date.now();
+            durationSecondsRef.current = duration / 1000;
+            pausedTimeRef.current = initialSeekSeconds;
+            startTimeRef.current = Date.now() - (initialSeekSeconds * 1000);
+            mt32Synth.setCurrentTimeSeconds(initialSeekSeconds);
+
+            if (initialSeekSeconds > 0) {
+                applySeekPosition(initialSeekSeconds);
+            }
 
             setPlaybackState(prev => ({
                 ...prev,
                 activeEngine: 'mt32',
-                isPlaying: true,
-                isPaused: false,
-                currentTime: 0,
+                isPlaying: !startPaused,
+                isPaused: startPaused,
+                currentTime: Math.floor(initialSeekSeconds),
                 duration,
                 metaInfo: { title, author: detectedMode }
             }));
 
-            timerRef.current = window.setInterval(() => {
-                const elapsed = (Date.now() - startTimeRef.current) / 1000;
-
-                while (eventIndexRef.current < parsedEventsRef.current.length && parsedEventsRef.current[eventIndexRef.current].time <= elapsed) {
-                    const ev = parsedEventsRef.current[eventIndexRef.current];
-                    if (ev.type === 'sysEx' && ev.bytes) {
-                        handleSysEx(synth, ev.bytes);
-                    } else {
-                        synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
-                    }
-                    eventIndexRef.current++;
-                }
-
-                setPlaybackState(prev => ({ ...prev, currentTime: Math.floor(elapsed) }));
-
-                if (eventIndexRef.current >= parsedEventsRef.current.length) {
-                    stopPlayback();
-                }
-            }, 20);
+            if (!startPaused) {
+                startSchedulerTimer();
+            }
         } catch (err) {
             console.error('Error starting MT-32 MIDI playback:', err);
         }
@@ -528,15 +593,32 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         playbackState.volume,
         fileUrl,
         parseMidiEvents,
+        resetMt32State,
+        romSet,
+        applySeekPosition,
         setPlaybackState,
-        handleSysEx,
-        stopPlayback
+        startSchedulerTimer
     ]);
+
+    useEffect(() => {
+        if (!engineHandoff || isLoadingRom) return;
+
+        const timer = window.setTimeout(() => {
+            const { seekSeconds, autoPlay } = engineHandoff;
+            setEngineHandoff(null);
+
+            if (isEngineReady) {
+                void startPlayback(seekSeconds, !autoPlay);
+            }
+        }, 0);
+
+        return () => clearTimeout(timer);
+    }, [engineHandoff, isLoadingRom, isEngineReady, setEngineHandoff, startPlayback]);
 
     useEffect(() => {
         if (forcedPlay && isEngineReady && !isLoadingRom) {
             const timer = setTimeout(() => {
-                void startPlayback();
+                void startPlayback(0, false);
                 setForcedPlay(false);
             }, 80);
             return () => clearTimeout(timer);
@@ -633,32 +715,36 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 />
 
                 <div className="dos-player-footer">
-                    <div className="dos-controls">
-                        {!isThisActive || (!playbackState.isPlaying && !playbackState.isPaused) ? (
-                            <button
-                                className="dos-btn"
-                                onClick={() => void startPlayback()}
-                                disabled={!isEngineReady || isLoadingRom}
-                            >
-                                [ PLAY {romSet === 'cm32l' ? 'CM-32L' : 'MT-32'} ]
-                            </button>
-                        ) : null}
+                    <div className="dos-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                        <div>
+                            {!isThisActive || (!playbackState.isPlaying && !playbackState.isPaused) ? (
+                                <button
+                                    className="dos-btn"
+                                    onClick={() => void startPlayback(0, false)}
+                                    disabled={!isEngineReady || isLoadingRom}
+                                >
+                                    [ PLAY {romSet === 'cm32l' ? 'CM-32L' : 'MT-32'} ]
+                                </button>
+                            ) : null}
 
-                        {isThisActive && playbackState.isPlaying ? (
-                            <button className="dos-btn text-yellow" onClick={handlePause}>
-                                [ PAUSE ]
-                            </button>
-                        ) : null}
+                            {isThisActive && playbackState.isPlaying ? (
+                                <button className="dos-btn text-yellow" onClick={handlePause}>
+                                    [ PAUSE ]
+                                </button>
+                            ) : null}
 
-                        {isThisActive && playbackState.isPaused ? (
-                            <button className="dos-btn text-green" onClick={handleResume}>
-                                [ RESUME ]
-                            </button>
-                        ) : null}
+                            {isThisActive && playbackState.isPaused ? (
+                                <button className="dos-btn text-green" onClick={handleResume}>
+                                    [ RESUME ]
+                                </button>
+                            ) : null}
 
-                        <button className="dos-btn text-red" onClick={stopPlayback}>
-                            [ STOP ]
-                        </button>
+                            <button className="dos-btn text-red" onClick={stopPlayback}>
+                                [ STOP ]
+                            </button>
+                        </div>
+
+                        <DosPlaybackModes />
                     </div>
 
                     <DosVolumeBar volume={playbackState.volume} onVolumeChange={updateVolume} />
