@@ -33,7 +33,7 @@
 | **Roland SC-55** | `Nuked-SC55` (WASM) | GS Wavetable / PCM | `.mid`, `.midi` | User-supplied SC-55 MK1 or MK2 ROMs (`IndexedDB`) |
 | **Roland MT-32** | `Munt` (WASM) | LA (Linear Arithmetic) | `.mid`, `.midi` | User-supplied `MT32_CONTROL` & `MT32_PCM` ROMs (`IndexedDB`) |
 | **libADLMIDI** | `libADLMIDI` (WASM) | Yamaha YMF262 (OPL3 FM) | `.mid`, `.midi` | None (embedded FM banks included) |
-| **webAdPlug** | `AdPlug` / `WoodyOPL` (WASM) | OPL2 / OPL3 Register Playback | `.vgm`, `.vgz`, `.dro`, `.d00` | None |
+| **webAdPlug** | `AdPlug` / `WoodyOPL` (WASM) | OPL2 / OPL3 Hardware Emulation | `.vgm`, `.vgz`, `.dro`, `.d00` | None |
 
 ---
 
