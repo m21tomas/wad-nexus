@@ -130,11 +130,6 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
             const msg = err instanceof Error ? err.message : 'ROM verification failed.';
             console.error('Failed to load SC-55 ROMs:', err);
 
-            await sc55RomStorage.clearAllRoms();
-            const clearedInventory = await sc55RomStorage.getInventoryStatus();
-            if (!isMountedRef.current) return;
-            setRomInventory(clearedInventory);
-
             setRomBootError(msg);
             setIsEngineReady(false);
             setLcdStatus('ROM LOAD / HASH ERROR');

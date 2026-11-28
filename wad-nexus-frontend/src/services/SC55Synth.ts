@@ -443,7 +443,8 @@ export class SC55Synth {
   }
 
   /**
-   * Loads the required ROM files for either v1.21 (MK1) or mkII (MK2) into the emulator.
+   * Loads the required ROM files for either v1.21 (MK1) or mkII (MK2) into the emulator
+   * strictly from browser IndexedDB storage.
    */
   public async loadRoms(romSet: SC55RomSetType = 'mkI'): Promise<boolean> {
     if (!this.isInitialized || !this.module) {
@@ -455,11 +456,23 @@ export class SC55Synth {
       this.stopAudio();
     }
 
+    const cachedBuffers = await sc55RomStorage.getRomSetBuffers(romSet);
+    if (!cachedBuffers) {
+      this.isLoaded = false;
+      this.currentRomSet = romSet;
+      return false;
+    }
+
+    if (this.isLoaded) {
+      this.module._sc55_destroy();
+      if (this.module._sc55_init_emulator() !== 1) {
+        this.isLoaded = false;
+        throw new Error('Failed to re-initialize Nuked-SC55 core for ROM switch.');
+      }
+    }
+
     this.isLoaded = false;
     this.currentRomSet = romSet;
-    const basePath = romSet === 'mkII' ? '/sc55/mkII' : '/sc55/sc55_v1.21';
-
-    const cachedBuffers = await sc55RomStorage.getRomSetBuffers(romSet);
 
     const romFiles: RomFileMapping[] = romSet === 'mkII'
       ? [
@@ -480,18 +493,9 @@ export class SC55Synth {
     const romsetValue = romSet === 'mkII' ? ROMSET_ENUM.MK2 : ROMSET_ENUM.MK1;
 
     for (const { fileName, locationIndex } of romFiles) {
-      let arrayBuffer: ArrayBuffer | undefined = cachedBuffers?.[fileName];
-
+      const arrayBuffer = cachedBuffers[fileName];
       if (!arrayBuffer) {
-        const url = `${basePath}/${fileName}`;
-        const response = await fetch(url);
-        const contentType = response.headers.get('content-type') ?? '';
-
-        if (!response.ok || contentType.includes('text/html')) {
-          return false;
-        }
-
-        arrayBuffer = await response.arrayBuffer();
+        return false;
       }
 
       const uint8Array = new Uint8Array(arrayBuffer);
