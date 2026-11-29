@@ -46,7 +46,13 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         notifyTrackEnded
     } = useAudioPlayer();
 
-    const [romSet, setRomSet] = useState<MT32RomSetType>('mt32');
+    const [romSet, setRomSet] = useState<MT32RomSetType>(() => {
+        if (mt32Synth.isReadyForSet('cm32l')) return 'cm32l';
+        if (mt32Synth.isReadyForSet('mt32')) return 'mt32';
+        const saved = localStorage.getItem('wadnexus_mt32_romset');
+        return saved === 'cm32l' ? 'cm32l' : 'mt32';
+    });
+
     const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
     const [isLoadingRom, setIsLoadingRom] = useState<boolean>(true);
     const [romInventory, setRomInventory] = useState<MT32RomInventoryStatus | null>(null);
@@ -343,6 +349,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
     const handleRomSetChange = useCallback(async (newRomSet: MT32RomSetType) => {
         if (romSet === newRomSet && isEngineReady) return;
+        localStorage.setItem('wadnexus_mt32_romset', newRomSet);
         setRomSet(newRomSet);
         stopPlayback();
         await loadRomsForSet(newRomSet);

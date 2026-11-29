@@ -1,7 +1,8 @@
 // src/services/SC55Synth.ts
 import { Midi } from '@tonejs/midi';
 import type { SC55Module, SC55ModuleFactory } from '../types/sc55';
-import { sc55RomStorage } from './SC55RomStorage';
+import { sc55RomStorage, } from './SC55RomStorage';
+import type { CanonicalRomFilename } from './SC55RomStorage';
 
 export type SC55RomSetType = 'mkI' | 'mkII';
 
@@ -34,7 +35,7 @@ const ROM_LOCATION_ENUM = {
 } as const;
 
 interface RomFileMapping {
-  fileName: string;
+  fileName: CanonicalRomFilename;
   locationIndex: number;
 }
 
@@ -253,11 +254,91 @@ export class SC55Synth {
     return romSet === 'mkII' ? 33075 : 32000;
   }
 
+  public isRomLoaded(): boolean {
+    return this.isLoaded;
+  }
+
   /**
    * Returns the currently loaded ROM set identifier.
    */
   public getCurrentRomSet(): SC55RomSetType {
     return this.currentRomSet;
+  }
+
+  /**
+   * Tests candidate byte buffers per ROM slot against C++ SHA-256 revision matching
+   * and returns the exact valid 5-file set (filtering out mismatched revisions like SC-155 vs SC-55).
+   */
+  public async selectValidRomSet(
+    romSet: SC55RomSetType,
+    candidates: Map<CanonicalRomFilename, ArrayBuffer[]>
+  ): Promise<Map<CanonicalRomFilename, ArrayBuffer> | null> {
+    if (!this.isInitialized || !this.module) {
+      await this.initialize();
+      if (!this.module) return null;
+    }
+
+    const romFiles: RomFileMapping[] = romSet === 'mkII'
+      ? [
+        { fileName: 'rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
+        { fileName: 'rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
+        { fileName: 'rom_sm.bin', locationIndex: ROM_LOCATION_ENUM.SMROM },
+        { fileName: 'waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
+        { fileName: 'waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 }
+      ]
+      : [
+        { fileName: 'sc55_rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
+        { fileName: 'sc55_rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
+        { fileName: 'sc55_waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
+        { fileName: 'sc55_waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 },
+        { fileName: 'sc55_waverom3.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM3 }
+      ];
+
+    const lists = romFiles.map(rf => candidates.get(rf.fileName) ?? []);
+    if (lists.some(list => list.length === 0)) {
+      return null;
+    }
+
+    const romsetValue = romSet === 'mkII' ? ROMSET_ENUM.MK2 : ROMSET_ENUM.MK1;
+    const current = new Array<ArrayBuffer>(romFiles.length);
+
+    const tryCombination = (idx: number): Map<CanonicalRomFilename, ArrayBuffer> | null => {
+      if (idx === romFiles.length) {
+        for (let i = 0; i < romFiles.length; i++) {
+          const bytes = new Uint8Array(current[i]);
+          const ptr = this.module!._malloc(bytes.length);
+          if (!ptr) return null;
+          try {
+            this.module!.HEAPU8.set(bytes, ptr);
+            if (this.module!._sc55_load_rom_data(romFiles[i].locationIndex, ptr, bytes.length) !== 1) {
+              return null;
+            }
+          } finally {
+            this.module!._free(ptr);
+          }
+        }
+
+        if (this.module!._sc55_finalize_roms(romsetValue) === 1) {
+          this.isLoaded = true;
+          this.currentRomSet = romSet;
+          const verified = new Map<CanonicalRomFilename, ArrayBuffer>();
+          for (let i = 0; i < romFiles.length; i++) {
+            verified.set(romFiles[i].fileName, current[i]);
+          }
+          return verified;
+        }
+        return null;
+      }
+
+      for (const buf of lists[idx]) {
+        current[idx] = buf;
+        const found = tryCombination(idx + 1);
+        if (found) return found;
+      }
+      return null;
+    };
+
+    return tryCombination(0);
   }
 
   /**

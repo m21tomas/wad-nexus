@@ -41,7 +41,8 @@ export const SC55RomDropzone: React.FC<SC55RomDropzoneProps> = ({
         try {
             const { importedCount, inventory: updated } = await sc55RomStorage.importFiles(
                 files,
-                buf => sc55Synth.identifyRomBuffer(buf)
+                buf => sc55Synth.identifyRomBuffer(buf),
+                (romSet, candidates) => sc55Synth.selectValidRomSet(romSet, candidates)
             );
             if (importedCount === 0) {
                 setFeedbackMsg('NO MATCHING SC-55 ROM FILES FOUND IN SELECTION.');
@@ -81,9 +82,11 @@ export const SC55RomDropzone: React.FC<SC55RomDropzoneProps> = ({
 
             <p className="sc55-rom-setup-desc">
                 Nuked-SC55 emulates the real Hitachi H8/532 microcontroller and requires original
-                Roland firmware &amp; wave ROMs. Drop a <strong>.ZIP</strong> archive or{' '}
-                <strong>.BIN / .ROM</strong> files below — your browser saves them permanently in{' '}
-                <strong>IndexedDB</strong> (nothing is uploaded to any server).
+                Roland firmware &amp; wave ROMs. Only two ROM sets are supported:{' '}
+                <strong>Roland SC-55 (mkI / v1.21)</strong> and <strong>Roland SC-55mkII</strong>.
+                Drop a <strong>.ZIP</strong> archive or <strong>.BIN / .ROM</strong> files below —
+                your browser saves them permanently in <strong>IndexedDB</strong> (nothing is
+                uploaded to any server).
             </p>
 
             <div
@@ -118,7 +121,7 @@ export const SC55RomDropzone: React.FC<SC55RomDropzoneProps> = ({
                         : 'DRAG & DROP SC-55 .ZIP OR .BIN / .ROM FILES HERE'}
                 </div>
                 <div className="sc55-dropzone-sub-text">
-                    [ CLICK TO BROWSE FILES FROM YOUR COMPUTER ]
+                    [ SUPPORTED SETS: SC-55 mkI (v1.21) & SC-55mkII — CLICK TO BROWSE ]
                 </div>
             </div>
 

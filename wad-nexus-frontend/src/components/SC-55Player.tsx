@@ -40,7 +40,14 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         notifyTrackEnded
     } = useAudioPlayer();
 
-    const [romSet, setRomSet] = useState<SC55RomSetType>('mkI');
+    const [romSet, setRomSet] = useState<SC55RomSetType>(() => {
+        if (sc55Synth.isRomLoaded()) {
+            return sc55Synth.getCurrentRomSet();
+        }
+        const saved = localStorage.getItem('wadnexus_sc55_romset');
+        return saved === 'mkII' ? 'mkII' : 'mkI';
+    });
+
     const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
     const [isLoadingRom, setIsLoadingRom] = useState<boolean>(true);
     const [romInventory, setRomInventory] = useState<SC55RomInventoryStatus | null>(null);
@@ -196,6 +203,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
 
     const handleRomSetChange = useCallback(async (newRomSet: SC55RomSetType) => {
         if (romSet === newRomSet && isEngineReady) return;
+        localStorage.setItem('wadnexus_sc55_romset', newRomSet);
         setRomSet(newRomSet);
         stopPlayback();
         await loadRomsForSet(newRomSet);

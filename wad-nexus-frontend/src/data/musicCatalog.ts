@@ -61,7 +61,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     format: 'midi',
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'The Ultimate Doom',
-    subtitle: '23 unique tracks (32 WAD lumps consolidated)',
+    subtitle: '23 unique tracks + alt title (32 WAD lumps)',
     tracks: withResolvedUrls(MIDI_ULTIMATE_DOOM)
   },
   {
@@ -77,7 +77,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     format: 'midi',
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'Final Doom: TNT Evilution',
-    subtitle: '29 unique tracks (22 original + 11 Doom II tracks)',
+    subtitle: '22 unique tracks (14 original + 8 Doom II tracks)',
     tracks: withResolvedUrls(MIDI_TNT)
   },
   {
@@ -85,7 +85,7 @@ export const MUSIC_COLLECTIONS: PlaylistCollection[] = [
     format: 'midi',
     formatLabel: 'MIDI (.MID)',
     gameTitle: 'Final Doom: The Plutonia Experiment',
-    subtitle: '17 unique tracks (35 WAD lumps mapped from Doom & Doom II)',
+    subtitle: '24 unique tracks (35 WAD lumps mapped from Doom & Doom II)',
     tracks: withResolvedUrls(MIDI_PLUTONIA)
   },
   {

@@ -1,7 +1,7 @@
 /**
  * @file SC55RomStorage.ts
  * @brief Persistent IndexedDB storage, recursive zero-dependency ZIP extractor,
- *        and WASM SHA-256 bitmask mapper for Roland SC-55 (MK1) and SC-55mkII ROMs.
+ *        and byte-verified C++ ROM combination selector for Roland SC-55 (MK1) and SC-55mkII.
  */
 
 const DB_NAME = 'wadnexus-sc55-roms';
@@ -33,15 +33,19 @@ export type CanonicalRomFilename =
   | (typeof SC55_REQUIRED_ROMS)['mkII'][number];
 
 export type RomBufferIdentifier = (buffer: ArrayBuffer) => Promise<number>;
+export type RomSetValidator = (
+  romSet: SC55RomSetType,
+  candidates: Map<CanonicalRomFilename, ArrayBuffer[]>
+) => Promise<Map<CanonicalRomFilename, ArrayBuffer> | null>;
 
 const BIT_TO_CANONICAL_ROM: Array<{ bit: number; canonicalName: CanonicalRomFilename }> = [
-  // MK1 (v1.00 - v1.21)
+  // MK1 family (SC-55 v1.00 - v1.21, SC-155, SC-55ST)
   { bit: 0, canonicalName: 'sc55_rom1.bin' },
   { bit: 1, canonicalName: 'sc55_rom2.bin' },
   { bit: 3, canonicalName: 'sc55_waverom1.bin' },
   { bit: 4, canonicalName: 'sc55_waverom2.bin' },
   { bit: 5, canonicalName: 'sc55_waverom3.bin' },
-  // MK2 (SC-55mkII)
+  // MK2 family (SC-55mkII)
   { bit: 8, canonicalName: 'rom1.bin' },
   { bit: 9, canonicalName: 'rom2.bin' },
   { bit: 10, canonicalName: 'rom_sm.bin' },
@@ -57,6 +61,28 @@ function mapBitmaskToCanonicalNames(mask: number): CanonicalRomFilename[] {
     }
   }
   return matched;
+}
+
+function areBuffersEqual(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const viewA = new Uint8Array(a);
+  const viewB = new Uint8Array(b);
+  for (let i = 0; i < viewA.length; i++) {
+    if (viewA[i] !== viewB[i]) return false;
+  }
+  return true;
+}
+
+function addCandidateBuffer(
+  candidates: Map<CanonicalRomFilename, ArrayBuffer[]>,
+  canonicalName: CanonicalRomFilename,
+  buffer: ArrayBuffer
+): void {
+  const existing = candidates.get(canonicalName) ?? [];
+  if (!existing.some(item => areBuffersEqual(item, buffer))) {
+    existing.push(buffer);
+    candidates.set(canonicalName, existing);
+  }
 }
 
 function isZipBuffer(fileName: string, buffer: ArrayBuffer): boolean {
@@ -83,11 +109,20 @@ function openRomDatabase(): Promise<IDBDatabase> {
   });
 }
 
+async function requestPersistentStorage(): Promise<void> {
+  if (navigator.storage && navigator.storage.persist) {
+    const isPersisted = await navigator.storage.persisted();
+    if (!isPersisted) {
+      await navigator.storage.persist();
+    }
+  }
+}
+
 async function saveRomEntries(entries: Map<CanonicalRomFilename, ArrayBuffer>): Promise<void> {
   if (entries.size === 0) return;
   const db = await openRomDatabase();
 
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
 
@@ -104,14 +139,17 @@ async function saveRomEntries(entries: Map<CanonicalRomFilename, ArrayBuffer>): 
       reject(tx.error ?? new Error('Failed to save ROM files to IndexedDB.'));
     };
   });
+
+  await requestPersistentStorage();
 }
 
 /**
- * Recursively extracts matching SC-55 ROMs from nested .ZIP archives up to MAX_ZIP_DEPTH.
+ * Recursively collects all unique matching ROM byte buffers across nested .ZIP archives
+ * without overwriting earlier candidates.
  */
-async function extractMatchingRomsFromZip(
+async function collectCandidatesFromZip(
   zipBuffer: ArrayBuffer,
-  collected: Map<CanonicalRomFilename, ArrayBuffer>,
+  candidates: Map<CanonicalRomFilename, ArrayBuffer[]>,
   identifyBuffer: RomBufferIdentifier,
   depth = 0
 ): Promise<void> {
@@ -173,7 +211,7 @@ async function extractMatchingRomsFromZip(
     if (!extractedBuffer || extractedBuffer.byteLength === 0) continue;
 
     if (isZipBuffer(rawName, extractedBuffer)) {
-      await extractMatchingRomsFromZip(extractedBuffer, collected, identifyBuffer, depth + 1);
+      await collectCandidatesFromZip(extractedBuffer, candidates, identifyBuffer, depth + 1);
       continue;
     }
 
@@ -183,7 +221,7 @@ async function extractMatchingRomsFromZip(
 
     const mask = await identifyBuffer(extractedBuffer);
     for (const canonical of mapBitmaskToCanonicalNames(mask)) {
-      collected.set(canonical, extractedBuffer);
+      addCandidateBuffer(candidates, canonical, extractedBuffer);
     }
   }
 }
@@ -261,13 +299,28 @@ export const sc55RomStorage = {
 
   async importFiles(
     fileList: FileList | File[],
-    identifyBuffer: RomBufferIdentifier
+    identifyBuffer: RomBufferIdentifier,
+    validateRomSet: RomSetValidator
   ): Promise<{
     importedCount: number;
     inventory: SC55RomInventoryStatus;
   }> {
     const files = Array.from(fileList);
-    const collected = new Map<CanonicalRomFilename, ArrayBuffer>();
+    const candidates = new Map<CanonicalRomFilename, ArrayBuffer[]>();
+
+    // Include any already stored files in IndexedDB so multi-step imports (uploading ROMs one by one) combine cleanly
+    const existingMkI = await this.getRomSetBuffers('mkI');
+    if (existingMkI) {
+      for (const [k, v] of Object.entries(existingMkI)) {
+        addCandidateBuffer(candidates, k as CanonicalRomFilename, v);
+      }
+    }
+    const existingMkII = await this.getRomSetBuffers('mkII');
+    if (existingMkII) {
+      for (const [k, v] of Object.entries(existingMkII)) {
+        addCandidateBuffer(candidates, k as CanonicalRomFilename, v);
+      }
+    }
 
     for (const file of files) {
       const lowerName = file.name.toLowerCase();
@@ -278,20 +331,48 @@ export const sc55RomStorage = {
       const buffer = await file.arrayBuffer();
 
       if (isZipBuffer(file.name, buffer)) {
-        await extractMatchingRomsFromZip(buffer, collected, identifyBuffer, 0);
+        await collectCandidatesFromZip(buffer, candidates, identifyBuffer, 0);
       } else {
         const mask = await identifyBuffer(buffer);
         for (const canonical of mapBitmaskToCanonicalNames(mask)) {
-          collected.set(canonical, buffer);
+          addCandidateBuffer(candidates, canonical, buffer);
         }
       }
     }
 
-    await saveRomEntries(collected);
+    const verifiedToSave = new Map<CanonicalRomFilename, ArrayBuffer>();
+
+    const validMkI = await validateRomSet('mkI', candidates);
+    if (validMkI) {
+      validMkI.forEach((buf, name) => verifiedToSave.set(name, buf));
+    } else {
+      // Fallback for partial single-file uploads before all 5 MK1 files are present
+      for (const name of SC55_REQUIRED_ROMS.mkI) {
+        const list = candidates.get(name);
+        if (list && list.length === 1) {
+          verifiedToSave.set(name, list[0]);
+        }
+      }
+    }
+
+    const validMkII = await validateRomSet('mkII', candidates);
+    if (validMkII) {
+      validMkII.forEach((buf, name) => verifiedToSave.set(name, buf));
+    } else {
+      // Fallback for partial single-file uploads before all 5 MK2 files are present
+      for (const name of SC55_REQUIRED_ROMS.mkII) {
+        const list = candidates.get(name);
+        if (list && list.length === 1) {
+          verifiedToSave.set(name, list[0]);
+        }
+      }
+    }
+
+    await saveRomEntries(verifiedToSave);
     const inventory = await this.getInventoryStatus();
 
     return {
-      importedCount: collected.size,
+      importedCount: verifiedToSave.size,
       inventory
     };
   },

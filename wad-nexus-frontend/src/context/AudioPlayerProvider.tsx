@@ -41,6 +41,8 @@ function isNativeLoopChiptune(url: string): boolean {
     return cleanPath.endsWith('.vgm') || cleanPath.endsWith('.vgz');
 }
 
+const WEB_ADPLUG_PREAMP = 1.5;
+
 function applyJuergenGain(player: JuergenPlayerInstance | null, volume: number): void {
     if (!player) return;
     const clamped = Math.max(0, Math.min(1, volume));
@@ -48,7 +50,7 @@ function applyJuergenGain(player: JuergenPlayerInstance | null, volume: number):
         player.setVolume(clamped);
     }
     if (player._gainNode?.gain) {
-        player._gainNode.gain.value = clamped;
+        player._gainNode.gain.value = clamped * WEB_ADPLUG_PREAMP;
     }
 }
 
@@ -219,11 +221,17 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
             synthInstance.setVolumeRangeModel(6);
             synthInstance.setNumChips(1);
+            synthInstance.setSoftPanEnabled(true);
 
             (window as unknown as { adlMidi: typeof synthInstance }).adlMidi = synthInstance;
 
             if (synthInstance.node) {
                 const nativeCtx = synthInstance.node.context as AudioContext;
+
+                // Boost quiet OPL3 FM output (~2.2x / +6.8 dB) to match Roland SC-55 and MT-32 levels
+                const preampGain = nativeCtx.createGain();
+                preampGain.gain.value = 2.2;
+
                 const gainNode = nativeCtx.createGain();
                 gainNode.gain.value = volumeRef.current;
 
@@ -233,7 +241,8 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                     // Ignore disconnect errors if the node was not connected
                 }
 
-                synthInstance.node.connect(gainNode);
+                synthInstance.node.connect(preampGain);
+                preampGain.connect(gainNode);
                 gainNode.connect(nativeCtx.destination);
                 masterGainRef.current = gainNode;
             }
