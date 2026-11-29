@@ -18,10 +18,14 @@ type JuergenPlayerInstance = {
     _backendAdapter?: { close?: () => void };
 };
 
+const MUSIC_BASE_URL = (import.meta.env.VITE_MUSIC_BASE_URL ?? '').replace(/\/$/, '');
+
 const DEFAULT_TRACK: Track = {
     id: 'D_E1M1',
-    url: '/music/midi/Doom/D_E1M1.mid',
-    title: 'At Doom\'s Gate',
+    url: MUSIC_BASE_URL
+        ? `${MUSIC_BASE_URL}/midi/Doom/D_E1M1.mid`
+        : '/music/midi/Doom/D_E1M1.mid',
+    title: "At Doom's Gate",
     composer: 'Robert Prince'
 };
 
