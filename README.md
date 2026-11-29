@@ -2,6 +2,8 @@
 
 **WadNexus** is a retro DOS & classic game music web platform powered by cycle-accurate **WebAssembly** audio synthesizers and a **DOS / Doom**-inspired interface. It combines authentic 1990s PC sound hardware emulation in the browser with a foundational **Spring Boot** backend for community articles, comments, and retro file archiving.
 
+**Live Demo:** https://wad-nexus.onrender.com/ *(hosted on Render — free tier instance may take ~30s to wake up on first visit)*
+
 ---
 
 ## Key Features
