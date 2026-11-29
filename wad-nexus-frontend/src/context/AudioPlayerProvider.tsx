@@ -19,9 +19,9 @@ type JuergenPlayerInstance = {
 };
 
 const DEFAULT_TRACK: Track = {
-    id: 'D_INTRO',
-    url: '/music/vgm/Doom/01_Title_Screen.vgm',
-    title: 'Title Screen',
+    id: 'D_E1M1',
+    url: '/music/midi/Doom/D_E1M1.mid',
+    title: 'At Doom\'s Gate',
     composer: 'Robert Prince'
 };
 

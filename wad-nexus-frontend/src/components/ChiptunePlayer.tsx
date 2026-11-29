@@ -171,6 +171,21 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
     const startPlayback = useCallback((forcePlay: boolean = false) => {
         if (!forcePlay && (playbackState.isPlaying || !isEngineReady)) return;
 
+        stopAllAudio('juergen');
+
+        const backend = window.backend_AdPlug as unknown as AdPlugModuleWithOptions;
+        if (!backend) {
+            console.error('backend_AdPlug is not loaded');
+            return;
+        }
+
+        if (typeof backend._assertSyncNodeReadiness !== 'function') {
+            backend._assertSyncNodeReadiness = function () {};
+        }
+
+        // Ensure ScriptNodePlayer creates/attaches its global WebAudioContext BEFORE we resume it
+        window.ScriptNodePlayer._setGlobalWebAudioCtx();
+
         try {
             const audioCtx = typeof window.ScriptNodePlayer?.getWebAudioContext === 'function'
                 ? window.ScriptNodePlayer.getWebAudioContext()
@@ -180,72 +195,83 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                 void audioCtx.resume();
             }
         } catch (e) {
-            console.warn('Error resuming AudioContext:', e);
-        }
-
-        stopAllAudio('juergen');
-
-        const backend = window.backend_AdPlug as unknown as AdPlugModuleWithOptions;
-        if (!backend) return;
-
-        if (typeof backend._assertSyncNodeReadiness !== 'function') {
-            backend._assertSyncNodeReadiness = function () {};
+            console.warn('Error resuming ScriptNodePlayer AudioContext:', e);
         }
 
         const adapter = new AdPlugBackendAdapter();
-        window.ScriptNodePlayer._setGlobalWebAudioCtx();
-
         const currentUrlToPlay = fileUrlRef.current;
 
-        window.ScriptNodePlayer.createInstance(
+        const loadTrackIntoPlayer = (activeInstance: ReturnType<typeof window.ScriptNodePlayer.getInstance>) => {
+            if (!activeInstance) {
+                console.error('ScriptNodePlayer instance is null after createInstance');
+                return;
+            }
+
+            registerJuergenPlayer(activeInstance);
+
+            activeInstance.loadMusicFromURL(
+                currentUrlToPlay,
+                { track: 0, endless: useEndlessCxxRef.current },
+                undefined,
+                (failFile: string) => {
+                    console.error('Failed to load via loadMusicFromURL:', failFile);
+                    setPlaybackState(prev => ({ ...prev, isPlaying: false }));
+                },
+                undefined,
+                () => {
+                    const maxTime = activeInstance.getMaxPlaybackPosition();
+
+                    try {
+                        const ctx = window.ScriptNodePlayer?.getWebAudioContext?.();
+                        if (ctx && ctx.state === 'suspended') {
+                            void ctx.resume();
+                        }
+                    } catch {
+                        // Ignore resume errors
+                    }
+
+                    activeInstance.play();
+                    // Apply saved user volume AFTER play() creates ScriptNodePlayer's internal GainNode
+                    applyAdPlugVolume(activeInstance, volumeRef.current);
+
+                    let title = fallbackTitle;
+                    let author = 'Unknown Composer';
+
+                    if (activeInstance._backendAdapter) {
+                        const info = activeInstance._backendAdapter.getSongInfoMeta();
+                        const validTitle = typeof info.title === 'string' ? info.title.trim() : '';
+                        const validAuthor = typeof info.author === 'string' ? info.author.trim() : '';
+
+                        if (validTitle) title = validTitle;
+                        if (validAuthor) author = validAuthor;
+                    }
+
+                    setPlaybackState(prev => ({
+                        ...prev,
+                        activeEngine: 'juergen',
+                        isPlaying: true,
+                        isPaused: false,
+                        duration: maxTime,
+                        metaInfo: { title, author }
+                    }));
+                }
+            );
+        };
+
+        let isLoadedTriggered = false;
+        const createdInstance = window.ScriptNodePlayer.createInstance(
             adapter,
             '',
             [],
             false,
             () => {
-                const activeInstance = window.ScriptNodePlayer.getInstance();
-                if (!activeInstance) return;
-
-                registerJuergenPlayer(activeInstance);
-
-                activeInstance.loadMusicFromURL(
-                    currentUrlToPlay,
-                    { track: 0, endless: useEndlessCxxRef.current },
-                    undefined,
-                    (failFile: string) => {
-                        console.error('Failed to load via loadMusicFromURL:', failFile);
-                        setPlaybackState(prev => ({ ...prev, isPlaying: false }));
-                    },
-                    undefined,
-                    () => {
-                        const maxTime = activeInstance.getMaxPlaybackPosition();
-
-                        activeInstance.play();
-                        // Apply saved user volume AFTER play() creates ScriptNodePlayer's internal GainNode
-                        applyAdPlugVolume(activeInstance, volumeRef.current);
-
-                        let title = fallbackTitle;
-                        let author = 'Unknown Composer';
-
-                        if (activeInstance._backendAdapter) {
-                            const info = activeInstance._backendAdapter.getSongInfoMeta();
-                            const validTitle = typeof info.title === 'string' ? info.title.trim() : '';
-                            const validAuthor = typeof info.author === 'string' ? info.author.trim() : '';
-
-                            if (validTitle) title = validTitle;
-                            if (validAuthor) author = validAuthor;
-                        }
-
-                        setPlaybackState(prev => ({
-                            ...prev,
-                            activeEngine: 'juergen',
-                            isPlaying: true,
-                            isPaused: false,
-                            duration: maxTime,
-                            metaInfo: { title, author }
-                        }));
-                    }
-                );
+                // Defer by a microtask so createInstance finishes assigning window.ScriptNodePlayer._instance
+                queueMicrotask(() => {
+                    if (isLoadedTriggered) return;
+                    isLoadedTriggered = true;
+                    const instance = window.ScriptNodePlayer.getInstance() ?? createdInstance;
+                    loadTrackIntoPlayer(instance);
+                });
             },
             () => {},
             () => {
@@ -301,6 +327,14 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
             playerInstance.pause();
             setPlaybackState(prev => ({ ...prev, isPaused: true }));
         } else {
+            try {
+                const ctx = window.ScriptNodePlayer?.getWebAudioContext?.();
+                if (ctx && ctx.state === 'suspended') {
+                    void ctx.resume();
+                }
+            } catch {
+                // Ignore resume errors
+            }
             playerInstance.resume();
             applyAdPlugVolume(playerInstance, volumeRef.current);
             setPlaybackState(prev => ({ ...prev, isPaused: false }));
