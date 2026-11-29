@@ -7,6 +7,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WadNexus</title>
 
+  <script>
+    window.WASM_SEARCH_PATH = '/adplug/';
+    window.spp_backend_state_ADPLUG = window.spp_backend_state_ADPLUG || {};
+    window.spp_backend_state_ADPLUG.locateFile = function(path) {
+      if (path.endsWith('.wasm')) {
+        return '/adplug/' + path;
+      }
+      return path;
+    };
+  </script>
+
   <script src="/adplug/scriptprocessor_player.js"></script>
 
   <script src="/adplug/backend_adplug.js"></script>
