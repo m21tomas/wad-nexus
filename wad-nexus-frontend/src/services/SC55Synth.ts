@@ -1,7 +1,7 @@
 // src/services/SC55Synth.ts
 import { Midi } from '@tonejs/midi';
 import type { SC55Module, SC55ModuleFactory } from '../types/sc55';
-import { sc55RomStorage, } from './SC55RomStorage';
+import { sc55RomStorage } from './SC55RomStorage';
 import type { CanonicalRomFilename } from './SC55RomStorage';
 
 export type SC55RomSetType = 'mkI' | 'mkII';
@@ -73,6 +73,8 @@ export const SC55_BUTTON = {
 } as const;
 
 export type SC55ButtonId = (typeof SC55_BUTTON)[keyof typeof SC55_BUTTON];
+
+const MIDI_SCRATCH_BUFFER_SIZE = 512;
 
 /**
  * Extracts raw SysEx (0xF0..0xF7) and Program Change (0xC0..0xCF) events with exact timestamps
@@ -228,6 +230,7 @@ export class SC55Synth {
   private limiterNode: DynamicsCompressorNode | null = null;
   private gainNode: GainNode | null = null;
   private wasmAudioPtr = 0;
+  private wasmMidiPtr = 0;
   private isInitialized = false;
   private isLoaded = false;
   private currentRomSet: SC55RomSetType = 'mkI';
@@ -489,6 +492,10 @@ export class SC55Synth {
       const success = this.module._sc55_init_emulator() === 1;
       if (!success) {
         throw new Error('Failed to initialize Nuked-SC55 emulator core.');
+      }
+
+      if (!this.wasmMidiPtr) {
+        this.wasmMidiPtr = this.module._malloc(MIDI_SCRATCH_BUFFER_SIZE);
       }
 
       this.isInitialized = true;
@@ -766,13 +773,17 @@ export class SC55Synth {
     const AudioContextClass =
       window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-    this.audioCtx = new AudioContextClass({ sampleRate: emuSampleRate });
+    this.audioCtx = new AudioContextClass({
+      sampleRate: emuSampleRate,
+      latencyHint: 'playback'
+    });
 
     if (this.audioCtx.state === 'suspended') {
       void this.audioCtx.resume();
     }
 
-    const bufferSize = 4096;
+    // 8192 samples (~256 ms @ 32 kHz) provides ample headroom on mobile devices when screen locks
+    const bufferSize = 8192;
     this.scriptNode = this.audioCtx.createScriptProcessor(bufferSize, 0, 2);
 
     this.limiterNode = this.audioCtx.createDynamicsCompressor();
@@ -914,8 +925,7 @@ export class SC55Synth {
       ) {
         this.hasNotifiedEnded = true;
         if (this.onEndedCallback) {
-          const cb = this.onEndedCallback;
-          window.setTimeout(cb, 0);
+          this.onEndedCallback();
         }
       }
     };
@@ -948,10 +958,17 @@ export class SC55Synth {
   }
 
   /**
-   * Sends raw MIDI message bytes to the emulator.
+   * Sends raw MIDI message bytes to the emulator using a pre-allocated scratch buffer
+   * to avoid heap allocations inside the real-time audio loop.
    */
   public sendMidiMessage(data: Uint8Array): void {
     if (!this.isInitialized || !this.module || !this.isLoaded || data.length === 0) return;
+
+    if (this.wasmMidiPtr && data.length <= MIDI_SCRATCH_BUFFER_SIZE) {
+      this.module.HEAPU8.set(data, this.wasmMidiPtr);
+      this.module._sc55_send_midi_bytes(this.wasmMidiPtr, data.length);
+      return;
+    }
 
     const ptr = this.module._malloc(data.length);
     if (!ptr) return;
@@ -1049,6 +1066,14 @@ export class SC55Synth {
           // Ignore memory free errors during teardown
         }
         this.wasmAudioPtr = 0;
+      }
+      if (this.wasmMidiPtr) {
+        try {
+          this.module._free(this.wasmMidiPtr);
+        } catch {
+          // Ignore memory free errors during teardown
+        }
+        this.wasmMidiPtr = 0;
       }
       try {
         this.module._sc55_destroy();

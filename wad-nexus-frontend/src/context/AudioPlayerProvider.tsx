@@ -111,6 +111,10 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }, []);
 
     const notifyTrackEnded = useCallback(() => {
+        // Ensure AudioContext stays awake during background track transitions
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+            void audioCtxRef.current.resume();
+        }
         if (onTrackEndedRef.current) {
             onTrackEndedRef.current();
         }
@@ -127,14 +131,111 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
 
     const volumeRef = useRef<number>(playbackState.volume);
+    const durationRef = useRef<number>(playbackState.duration);
+    const isPlayingRef = useRef<boolean>(playbackState.isPlaying);
+
     useEffect(() => {
         volumeRef.current = playbackState.volume;
-    }, [playbackState.volume]);
+        durationRef.current = playbackState.duration;
+        isPlayingRef.current = playbackState.isPlaying;
+    }, [playbackState.volume, playbackState.duration, playbackState.isPlaying]);
+
+    // 1. OS-level Media Session API integration (prevents mobile OS from killing background tab)
+    useEffect(() => {
+        if (!('mediaSession' in navigator)) return;
+
+        const title = playbackState.metaInfo?.title && playbackState.metaInfo.title !== 'UNTITLED'
+            ? playbackState.metaInfo.title
+            : selectedTrack.title;
+
+        const artist = playbackState.metaInfo?.author && playbackState.metaInfo.author !== 'Unknown'
+            ? playbackState.metaInfo.author
+            : (selectedTrack.composer || 'WadNexus Retro Synth');
+
+        const engineLabel = playbackState.activeEngine
+            ? `WadNexus (${playbackState.activeEngine.toUpperCase()})`
+            : 'WadNexus';
+
+        try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title,
+                artist,
+                album: engineLabel
+            });
+
+            if (playbackState.isPlaying && !playbackState.isPaused) {
+                navigator.mediaSession.playbackState = 'playing';
+            } else if (playbackState.isPaused) {
+                navigator.mediaSession.playbackState = 'paused';
+            } else {
+                navigator.mediaSession.playbackState = 'none';
+            }
+        } catch {
+            // Ignore unsupported MediaMetadata errors on older browsers
+        }
+    }, [
+        playbackState.metaInfo?.title,
+        playbackState.metaInfo?.author,
+        playbackState.activeEngine,
+        playbackState.isPlaying,
+        playbackState.isPaused,
+        selectedTrack.title,
+        selectedTrack.composer
+    ]);
+
+    // Register lock-screen / notification transport controls
+    useEffect(() => {
+        if (!('mediaSession' in navigator)) return;
+
+        const safeSetHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+            try {
+                navigator.mediaSession.setActionHandler(action, handler);
+            } catch {
+                // Action not supported by this browser
+            }
+        };
+
+        safeSetHandler('play', () => {
+            if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+                void audioCtxRef.current.resume();
+            }
+            setForcedPlay(true);
+        });
+
+        safeSetHandler('pause', () => {
+            window.dispatchEvent(new CustomEvent('wadnexus-media-pause'));
+        });
+
+        safeSetHandler('nexttrack', () => {
+            notifyTrackEnded();
+        });
+
+        return () => {
+            safeSetHandler('play', null);
+            safeSetHandler('pause', null);
+            safeSetHandler('nexttrack', null);
+        };
+    }, [notifyTrackEnded]);
+
+    // Keep AudioContext alive if OS tries to suspend it on screen lock / tab hide while playing
+    useEffect(() => {
+        const handleVisibilityChange = () => {
+            if (isPlayingRef.current && audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+                void audioCtxRef.current.resume();
+            }
+        };
+
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }, []);
 
     const getAudioContext = useCallback(() => {
         if (!audioCtxRef.current) {
             const AudioCtxClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-            const ctx = new AudioCtxClass({ sampleRate: 44100 });
+            const ctx = new AudioCtxClass({
+                sampleRate: 44100,
+                latencyHint: 'playback'
+            });
             audioCtxRef.current = ctx;
             setAudioContext(ctx);
         }
@@ -195,6 +296,15 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const initAdlMidiEngine = useCallback(async (profile: ProfileType = 'nuked'): Promise<AdlMidi | null> => {
         getAudioContext();
         setIsReady(false);
+
+        if (masterGainRef.current) {
+            try {
+                masterGainRef.current.disconnect();
+            } catch {
+                // Ignore
+            }
+            masterGainRef.current = null;
+        }
 
         if (adlMidiRef.current) {
             try {
@@ -300,11 +410,14 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }, []);
 
     useEffect(() => {
-        const timer = setInterval(async () => {
-            if (!playbackState.isPlaying || playbackState.isPaused) return;
+        let isPolling = false;
 
-            if (playbackState.activeEngine === 'midi' && adlMidiRef.current) {
-                try {
+        const timer = setInterval(async () => {
+            if (isPolling || !playbackState.isPlaying || playbackState.isPaused) return;
+            isPolling = true;
+
+            try {
+                if (playbackState.activeEngine === 'midi' && adlMidiRef.current) {
                     const state = await adlMidiRef.current.getPlaybackState();
                     setPlaybackState(prev => ({
                         ...prev,
@@ -322,16 +435,12 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                         }));
                         notifyTrackEnded();
                     }
-                } catch (e) {
-                    console.warn(e);
-                }
-            } else if ((playbackState.activeEngine === 'juergen' || playbackState.activeEngine === 'vgm') && juergenRef.current) {
-                try {
+                } else if ((playbackState.activeEngine === 'juergen' || playbackState.activeEngine === 'vgm') && juergenRef.current) {
                     const player = juergenRef.current;
                     applyJuergenGain(player, volumeRef.current);
 
                     const currentMs = player.getPlaybackPosition?.() || 0;
-                    const totalMs = player.getMaxPlaybackPosition?.() || prevDuration(playbackState.duration);
+                    const totalMs = player.getMaxPlaybackPosition?.() || durationRef.current;
                     const isSingleTrackLoop = repeatModeRef.current && !playAllModeRef.current;
                     const isNativeLoop = isSingleTrackLoop && isNativeLoopChiptune(selectedTrack.url);
 
@@ -344,9 +453,11 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                         currentTime: Math.floor(displayMs / 1000),
                         duration: totalMs
                     }));
-                } catch (e) {
-                    console.warn(e);
                 }
+            } catch (e) {
+                console.warn(e);
+            } finally {
+                isPolling = false;
             }
         }, 120);
 
@@ -355,7 +466,6 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         playbackState.isPlaying,
         playbackState.isPaused,
         playbackState.activeEngine,
-        playbackState.duration,
         selectedTrack.url,
         notifyTrackEnded
     ]);
@@ -394,7 +504,3 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         </AudioPlayerContext.Provider>
     );
 };
-
-function prevDuration(fallback: number) {
-    return fallback;
-}
