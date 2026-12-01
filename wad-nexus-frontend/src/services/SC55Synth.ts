@@ -74,7 +74,12 @@ export const SC55_BUTTON = {
 
 export type SC55ButtonId = (typeof SC55_BUTTON)[keyof typeof SC55_BUTTON];
 
-const MIDI_SCRATCH_BUFFER_SIZE = 512;
+interface WorkletOutboundMessage {
+  type: 'READY' | 'CLOCK' | 'LCD_FRAME' | 'ENDED' | 'ERROR';
+  currentTimeSeconds?: number;
+  buffer?: ArrayBuffer;
+  message?: string;
+}
 
 /**
  * Extracts raw SysEx (0xF0..0xF7) and Program Change (0xC0..0xCF) events with exact timestamps
@@ -224,30 +229,62 @@ function extractSmfSysExAndProgramEvents(buffer: ArrayBuffer): ScheduledMidiEven
 }
 
 export class SC55Synth {
+  // Main-thread WASM instance used strictly for fast synchronous ROM validation & hashing
   private module: SC55Module | null = null;
+  private wasmBinaryCache: ArrayBuffer | null = null;
+
+  // Real-time AudioWorklet + HTML5 <audio> MediaStream pipeline
   private audioCtx: AudioContext | null = null;
-  private scriptNode: ScriptProcessorNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private gainNode: GainNode | null = null;
-  private wasmAudioPtr = 0;
-  private wasmMidiPtr = 0;
+  private mediaStreamDest: MediaStreamAudioDestinationNode | null = null;
+  private backgroundAudioEl: HTMLAudioElement | null = null;
+
   private isInitialized = false;
   private isLoaded = false;
+  private isWorkletReady = false;
   private currentRomSet: SC55RomSetType = 'mkI';
   private currentVolume = 0.7;
 
-  // Sample-accurate MIDI sequencer state
+  // Sequencer state mirrored for UI clock & worklet sync
   private events: ScheduledMidiEvent[] = [];
-  private eventIndex = 0;
-  private renderedFrames = 0;
   private durationSeconds = 0;
+  private currentTimeSeconds = 0;
   private onEndedCallback: (() => void) | null = null;
-  private hasNotifiedEnded = false;
   private loopSingleTrack = false;
 
-  // Optional raw WAV debug capture state
-  private captureChunks: Float32Array[] = [];
-  private captureFramesRemaining = 0;
+  // Latest 741x268 (stride 1024) LCD framebuffer snapshot received from AudioWorklet
+  private lcdSnapshotHeap = new Uint8Array(1024 * 268 * 4);
+  private hasLcdSnapshot = false;
+
+  // Pending sequence queued if loadMidiBuffer was called while worklet was initializing
+  private pendingSequenceLoad: {
+    events: ScheduledMidiEvent[];
+    durationSeconds: number;
+    loopSingleTrack: boolean;
+  } | null = null;
+
+  // Deduplicates concurrent initialize() / loadRoms() calls (prevents React StrictMode double-init race)
+  private initPromise: Promise<void> | null = null;
+  private activeLoadPromise: Promise<boolean> | null = null;
+  private activeLoadRomSet: SC55RomSetType | null = null;
+
+  private visibilityListenerBound = false;
+
+  constructor() {
+    this.bindVisibilityListener();
+  }
+
+  private bindVisibilityListener(): void {
+    if (this.visibilityListenerBound || typeof document === 'undefined') return;
+    this.visibilityListenerBound = true;
+
+    document.addEventListener('visibilitychange', () => {
+      const visible = document.visibilityState === 'visible';
+      this.workletNode?.port.postMessage({ type: 'SET_VISIBLE', visible });
+    });
+  }
 
   /**
    * Returns the native hardware DAC sample rate for the active ROM set:
@@ -261,11 +298,41 @@ export class SC55Synth {
     return this.isLoaded;
   }
 
-  /**
-   * Returns the currently loaded ROM set identifier.
-   */
   public getCurrentRomSet(): SC55RomSetType {
     return this.currentRomSet;
+  }
+
+  /**
+   * Fetches and caches `/sc55/sc55_engine.wasm` so it can be transferred cleanly into the AudioWorklet.
+   */
+  private async getWasmBinary(): Promise<ArrayBuffer> {
+    if (this.wasmBinaryCache) {
+      return this.wasmBinaryCache;
+    }
+    const response = await fetch('/sc55/sc55_engine.wasm');
+    if (!response.ok) {
+      throw new Error(`Failed to fetch /sc55/sc55_engine.wasm (${response.status})`);
+    }
+    this.wasmBinaryCache = await response.arrayBuffer();
+    return this.wasmBinaryCache;
+  }
+
+  private getRomMappings(romSet: SC55RomSetType): RomFileMapping[] {
+    return romSet === 'mkII'
+      ? [
+        { fileName: 'rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
+        { fileName: 'rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
+        { fileName: 'rom_sm.bin', locationIndex: ROM_LOCATION_ENUM.SMROM },
+        { fileName: 'waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
+        { fileName: 'waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 }
+      ]
+      : [
+        { fileName: 'sc55_rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
+        { fileName: 'sc55_rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
+        { fileName: 'sc55_waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
+        { fileName: 'sc55_waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 },
+        { fileName: 'sc55_waverom3.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM3 }
+      ];
   }
 
   /**
@@ -281,22 +348,7 @@ export class SC55Synth {
       if (!this.module) return null;
     }
 
-    const romFiles: RomFileMapping[] = romSet === 'mkII'
-      ? [
-        { fileName: 'rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
-        { fileName: 'rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
-        { fileName: 'rom_sm.bin', locationIndex: ROM_LOCATION_ENUM.SMROM },
-        { fileName: 'waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
-        { fileName: 'waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 }
-      ]
-      : [
-        { fileName: 'sc55_rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
-        { fileName: 'sc55_rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
-        { fileName: 'sc55_waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
-        { fileName: 'sc55_waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 },
-        { fileName: 'sc55_waverom3.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM3 }
-      ];
-
+    const romFiles = this.getRomMappings(romSet);
     const lists = romFiles.map(rf => candidates.get(rf.fileName) ?? []);
     if (lists.some(list => list.length === 0)) {
       return null;
@@ -344,115 +396,66 @@ export class SC55Synth {
     return tryCombination(0);
   }
 
-  /**
-   * Returns true if WASM is initialized and the requested ROM set is already loaded in memory.
-   */
   public isReadyForSet(romSet: SC55RomSetType): boolean {
-    return this.isInitialized && this.isLoaded && this.currentRomSet === romSet;
+    return this.isInitialized && this.isLoaded && this.isWorkletReady && this.currentRomSet === romSet;
   }
 
-  /**
-   * Registers a callback invoked when the loaded MIDI sequence finishes playing.
-   */
   public setOnEnded(callback: (() => void) | null): void {
     this.onEndedCallback = callback;
   }
 
-  /**
-   * Enables or disables sample-accurate seamless single-track looping without audio gaps.
-   */
   public setLoopSingleTrack(enabled: boolean): void {
     this.loopSingleTrack = enabled;
+    this.workletNode?.port.postMessage({
+      type: 'SET_LOOP',
+      loopSingleTrack: enabled
+    });
   }
 
   /**
-   * Returns a read-only pointer and geometry metadata for the emulated 741x268 LCD buffer.
+   * Returns a read-only pointer (0-based in the synced snapshot buffer) and geometry metadata
+   * for the emulated 741x268 LCD buffer so `SC55LcdDisplay.tsx` renders identically.
    */
   public getLcdBufferInfo(): SC55LcdBufferInfo | null {
-    if (!this.isInitialized || !this.isLoaded || !this.module) {
-      return null;
-    }
-
-    const mod = this.module as SC55Module & {
-      _sc55_get_lcd_pixel_buffer?: () => number;
-    };
-
-    if (typeof mod._sc55_get_lcd_pixel_buffer !== 'function') {
-      return null;
-    }
-
-    const ptr = mod._sc55_get_lcd_pixel_buffer();
-    if (!ptr) {
+    if (!this.isInitialized || !this.isLoaded || !this.hasLcdSnapshot) {
       return null;
     }
 
     return {
-      ptr,
+      ptr: 0,
       width: 741,
       height: 268,
       stridePixels: 1024,
-      heapU8: mod.HEAPU8
+      heapU8: this.lcdSnapshotHeap
     };
   }
 
-  /**
-   * Presses a hardware front-panel button bit in `mcu.button_pressed`.
-   */
   public pressButton(buttonId: SC55ButtonId): void {
-    if (!this.isInitialized || !this.isLoaded || !this.module) return;
-    this.module._sc55_press_button(buttonId);
-    this.stepIdleIfStopped(1536);
+    if (!this.isInitialized || !this.isLoaded) return;
+    this.workletNode?.port.postMessage({ type: 'PRESS_BUTTON', buttonId });
   }
 
-  /**
-   * Releases a hardware front-panel button bit in `mcu.button_pressed`.
-   */
   public releaseButton(buttonId: SC55ButtonId): void {
-    if (!this.isInitialized || !this.isLoaded || !this.module) return;
-    this.module._sc55_release_button(buttonId);
-    this.stepIdleIfStopped(1024);
+    if (!this.isInitialized || !this.isLoaded) return;
+    this.workletNode?.port.postMessage({ type: 'RELEASE_BUTTON', buttonId });
   }
 
-  /**
-   * Advances emulated MCU cycles briefly when audio playback is stopped/paused
-   * so front-panel button presses are scanned and reflected on the LCD immediately.
-   */
-  public stepIdleIfStopped(stereoFrames = 1024): void {
-    if (!this.isInitialized || !this.isLoaded || !this.module || this.audioCtx) return;
-
-    const byteSize = stereoFrames * 2 * Float32Array.BYTES_PER_ELEMENT;
-    const scratchPtr = this.module._malloc(byteSize);
-    if (!scratchPtr) return;
-
-    try {
-      this.module._sc55_render_samples(scratchPtr, stereoFrames);
-    } finally {
-      this.module._free(scratchPtr);
-    }
+  public stepIdleIfStopped(_stereoFrames?: number): void {
+    void _stereoFrames;
   }
 
-  /**
-   * Returns current playback position in seconds derived directly from the hardware sample clock.
-   */
   public getCurrentTimeSeconds(): number {
-    const sampleRate = this.getNativeSampleRate();
-    return Math.max(0, this.renderedFrames / sampleRate);
+    return Math.max(0, this.currentTimeSeconds);
   }
 
-  /**
-   * Clears the currently loaded MIDI sequence and resets playback counters.
-   */
   public clearSequence(): void {
     this.events = [];
-    this.eventIndex = 0;
-    this.renderedFrames = 0;
     this.durationSeconds = 0;
-    this.hasNotifiedEnded = false;
+    this.currentTimeSeconds = 0;
+    this.pendingSequenceLoad = null;
+    this.workletNode?.port.postMessage({ type: 'STOP' });
   }
 
-  /**
-   * Sets the output volume (0.0 to 1.0).
-   */
   public setVolume(volume: number): void {
     this.currentVolume = Math.max(0, Math.min(1, volume));
     if (this.gainNode) {
@@ -461,53 +464,55 @@ export class SC55Synth {
   }
 
   /**
-   * Initializes the WebAssembly module and emulator core.
+   * Initializes the main-thread validation WASM core and caches the raw `.wasm` binary.
    */
   public async initialize(): Promise<void> {
     if (this.isInitialized && this.module) return;
+    if (this.initPromise) return this.initPromise;
 
-    try {
-      const engineUrl = `${window.location.origin}/sc55/sc55_engine.js`;
-      const moduleExports = (await import(/* @vite-ignore */ engineUrl)) as SC55EngineExports;
-      const createModule = moduleExports.default ?? moduleExports.createSC55Module;
+    this.initPromise = (async () => {
+      try {
+        const wasmBinary = await this.getWasmBinary();
+        const engineUrl = `${window.location.origin}/sc55/sc55_engine.js`;
+        const moduleExports = (await import(/* @vite-ignore */ engineUrl)) as SC55EngineExports;
+        const createModule = moduleExports.default ?? moduleExports.createSC55Module;
 
-      if (!createModule) {
-        throw new Error('createSC55Module factory export was not found in sc55_engine.js.');
-      }
-
-      this.module = await createModule({
-        locateFile: (path: string) => {
-          if (path.endsWith('.wasm')) {
-            return '/sc55/sc55_engine.wasm';
-          }
-          return path;
-        },
-        printErr: (text: string) => {
-          if (!text.startsWith('[Debug]')) {
-            console.warn('[SC-55]', text);
-          }
+        if (!createModule) {
+          throw new Error('createSC55Module factory export was not found in sc55_engine.js.');
         }
-      });
 
-      const success = this.module._sc55_init_emulator() === 1;
-      if (!success) {
-        throw new Error('Failed to initialize Nuked-SC55 emulator core.');
+        this.module = await createModule({
+          wasmBinary: wasmBinary.slice(0),
+          locateFile: (path: string) => {
+            if (path.endsWith('.wasm')) {
+              return '/sc55/sc55_engine.wasm';
+            }
+            return path;
+          },
+          printErr: (text: string) => {
+            if (!text.startsWith('[Debug]')) {
+              console.warn('[SC-55]', text);
+            }
+          }
+        });
+
+        const success = this.module._sc55_init_emulator() === 1;
+        if (!success) {
+          throw new Error('Failed to initialize Nuked-SC55 emulator core.');
+        }
+
+        this.isInitialized = true;
+      } catch (error) {
+        console.error('Error initializing SC55Synth:', error);
+        throw error;
+      } finally {
+        this.initPromise = null;
       }
+    })();
 
-      if (!this.wasmMidiPtr) {
-        this.wasmMidiPtr = this.module._malloc(MIDI_SCRATCH_BUFFER_SIZE);
-      }
-
-      this.isInitialized = true;
-    } catch (error) {
-      console.error('Error initializing SC55Synth:', error);
-      throw error;
-    }
+    return this.initPromise;
   }
 
-  /**
-   * Identifies the type of ROM buffer provided.
-   */
   async identifyRomBuffer(buffer: ArrayBuffer): Promise<number> {
     if (!this.isInitialized || !this.module) {
       await this.initialize();
@@ -531,97 +536,209 @@ export class SC55Synth {
   }
 
   /**
-   * Loads the required ROM files for either v1.21 (MK1) or mkII (MK2) into the emulator
-   * strictly from browser IndexedDB storage.
+   * Validates the ROM set from IndexedDB and initializes/reloads the AudioWorklet emulator core.
+   * Deduplicates concurrent calls for the same ROM set (e.g., React StrictMode double-effects).
    */
   public async loadRoms(romSet: SC55RomSetType = 'mkI'): Promise<boolean> {
     if (!this.isInitialized || !this.module) {
       throw new Error('SC55Synth must be initialized before loading ROMs.');
     }
 
-    const targetRate = this.getNativeSampleRate(romSet);
-    if (this.audioCtx && this.audioCtx.sampleRate !== targetRate) {
-      this.stopAudio();
+    if (this.activeLoadPromise && this.activeLoadRomSet === romSet) {
+      return this.activeLoadPromise;
     }
 
-    const cachedBuffers = await sc55RomStorage.getRomSetBuffers(romSet);
-    if (!cachedBuffers) {
-      this.isLoaded = false;
-      this.currentRomSet = romSet;
-      return false;
-    }
-
-    if (this.isLoaded) {
-      this.module._sc55_destroy();
-      if (this.module._sc55_init_emulator() !== 1) {
-        this.isLoaded = false;
-        throw new Error('Failed to re-initialize Nuked-SC55 core for ROM switch.');
+    const runLoad = async (): Promise<boolean> => {
+      const targetRate = this.getNativeSampleRate(romSet);
+      if (this.audioCtx && this.audioCtx.sampleRate !== targetRate) {
+        this.teardownAudioPipeline();
       }
-    }
 
-    this.isLoaded = false;
-    this.currentRomSet = romSet;
-
-    const romFiles: RomFileMapping[] = romSet === 'mkII'
-      ? [
-        { fileName: 'rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
-        { fileName: 'rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
-        { fileName: 'rom_sm.bin', locationIndex: ROM_LOCATION_ENUM.SMROM },
-        { fileName: 'waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
-        { fileName: 'waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 }
-      ]
-      : [
-        { fileName: 'sc55_rom1.bin', locationIndex: ROM_LOCATION_ENUM.ROM1 },
-        { fileName: 'sc55_rom2.bin', locationIndex: ROM_LOCATION_ENUM.ROM2 },
-        { fileName: 'sc55_waverom1.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM1 },
-        { fileName: 'sc55_waverom2.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM2 },
-        { fileName: 'sc55_waverom3.bin', locationIndex: ROM_LOCATION_ENUM.WAVEROM3 }
-      ];
-
-    const romsetValue = romSet === 'mkII' ? ROMSET_ENUM.MK2 : ROMSET_ENUM.MK1;
-
-    for (const { fileName, locationIndex } of romFiles) {
-      const arrayBuffer = cachedBuffers[fileName];
-      if (!arrayBuffer) {
+      const cachedBuffers = await sc55RomStorage.getRomSetBuffers(romSet);
+      if (!cachedBuffers) {
+        this.isLoaded = false;
+        this.currentRomSet = romSet;
         return false;
       }
 
-      const uint8Array = new Uint8Array(arrayBuffer);
-      const dataPtr = this.module._malloc(uint8Array.length);
-      if (!dataPtr) {
-        throw new Error(`Failed to allocate memory in WASM for ROM: ${fileName}`);
-      }
-
-      try {
-        this.module.HEAPU8.set(uint8Array, dataPtr);
-
-        const loaded = this.module._sc55_load_rom_data(locationIndex, dataPtr, uint8Array.length) === 1;
-        if (!loaded) {
-          throw new Error(`Emulator rejected ROM file (invalid size/hash): ${fileName}`);
+      const romFiles = this.getRomMappings(romSet);
+      for (const { fileName } of romFiles) {
+        if (!cachedBuffers[fileName]) {
+          this.isLoaded = false;
+          this.currentRomSet = romSet;
+          return false;
         }
-      } finally {
-        this.module._free(dataPtr);
       }
+
+      this.isLoaded = true;
+      this.currentRomSet = romSet;
+      this.hasLcdSnapshot = false;
+
+      await this.ensureWorkletPipeline(romSet, cachedBuffers);
+      return true;
+    };
+
+    this.activeLoadRomSet = romSet;
+    const promise = runLoad().finally(() => {
+      if (this.activeLoadPromise === promise) {
+        this.activeLoadPromise = null;
+        this.activeLoadRomSet = null;
+      }
+    });
+
+    this.activeLoadPromise = promise;
+    return promise;
+  }
+
+  /**
+   * Creates the AudioContext, AudioWorkletNode, DynamicsCompressor, GainNode, and
+   * HTML5 <audio> MediaStream bridge so mobile OS keeps the process alive with screen locked.
+   */
+  private async ensureWorkletPipeline(
+    romSet: SC55RomSetType,
+    cachedBuffers: Record<string, ArrayBuffer>
+  ): Promise<void> {
+    const emuSampleRate = this.getNativeSampleRate(romSet);
+    
+    if (!this.audioCtx || !this.workletNode) {
+      this.teardownAudioPipeline();
+
+      const AudioContextClass =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+      // Use native device sample rate so OS never resamples or stretches pitch
+      const ctx = new AudioContextClass({
+        sampleRate: emuSampleRate,
+        latencyHint: 'playback'
+      });
+
+      await ctx.audioWorklet.addModule('/sc55/sc55-worklet-processor.js');
+
+      const node = new AudioWorkletNode(ctx, 'sc55-worklet-processor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2]
+      });
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.0;
+      limiter.knee.value = 6.0;
+      limiter.ratio.value = 12.0;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.05;
+
+      const gain = ctx.createGain();
+      gain.gain.value = this.currentVolume;
+
+      // Direct real-time connection to hardware audio output (zero MediaStream jitter/speedup)
+      node.connect(limiter);
+      limiter.connect(gain);
+      gain.connect(ctx.destination);
+
+      // Silent MediaStream keep-alive <audio> element so Android OS grants Foreground Media Service
+      if (typeof ctx.createMediaStreamDestination === 'function') {
+        try {
+          const silentOsc = ctx.createOscillator();
+          const silentGain = ctx.createGain();
+          silentGain.gain.value = 0.00001;
+          const streamDest = ctx.createMediaStreamDestination();
+          silentOsc.connect(silentGain);
+          silentGain.connect(streamDest);
+          silentOsc.start();
+
+          const audioEl = document.createElement('audio');
+          audioEl.setAttribute('playsinline', '');
+          audioEl.preload = 'none';
+          audioEl.srcObject = streamDest.stream;
+
+          this.mediaStreamDest = streamDest;
+          this.backgroundAudioEl = audioEl;
+        } catch {
+          // Optional mobile keep-alive
+        }
+      }
+
+      this.audioCtx = ctx;
+      this.workletNode = node;
+      this.limiterNode = limiter;
+      this.gainNode = gain;
     }
 
-    const finalized = this.module._sc55_finalize_roms(romsetValue) === 1;
-    if (!finalized) {
-      throw new Error('Failed to finalize ROMs in Nuked-SC55 emulator (ROM hash mismatch).');
-    }
+    const node = this.workletNode;
+    if (!node) return;
 
-    this.isLoaded = true;
-    return true;
+    this.isWorkletReady = false;
+
+    const wasmBinary = (await this.getWasmBinary()).slice(0);
+    const romFiles = this.getRomMappings(romSet);
+    const romBuffers = romFiles.map(rf => ({
+      locationIndex: rf.locationIndex,
+      buffer: cachedBuffers[rf.fileName].slice(0)
+    }));
+
+    const transferList: Transferable[] = [wasmBinary, ...romBuffers.map(r => r.buffer)];
+
+    await new Promise<void>((resolve, reject) => {
+      node.port.onmessage = (event: MessageEvent<WorkletOutboundMessage>) => {
+        const msg = event.data;
+        if (!msg) return;
+
+        if (msg.type === 'READY') {
+          this.isWorkletReady = true;
+          node.port.postMessage({
+            type: 'SET_VISIBLE',
+            visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible'
+          });
+          resolve();
+        } else if (msg.type === 'CLOCK' && typeof msg.currentTimeSeconds === 'number') {
+          this.currentTimeSeconds = msg.currentTimeSeconds;
+        } else if (msg.type === 'LCD_FRAME' && msg.buffer) {
+          this.lcdSnapshotHeap = new Uint8Array(msg.buffer);
+          this.hasLcdSnapshot = true;
+        } else if (msg.type === 'ENDED') {
+          if (this.onEndedCallback) {
+            this.onEndedCallback();
+          }
+        } else if (msg.type === 'ERROR') {
+          console.error('[SC-55 Worklet Error]', msg.message);
+          if (!this.isWorkletReady) {
+            reject(new Error(msg.message || 'AudioWorklet initialization failed.'));
+          }
+        }
+      };
+
+      node.port.postMessage(
+        {
+          type: 'INIT',
+          wasmBinary,
+          romSet,
+          romBuffers
+        },
+        transferList
+      );
+    });
+
+    if (this.pendingSequenceLoad && this.workletNode) {
+      const pending = this.pendingSequenceLoad;
+      this.pendingSequenceLoad = null;
+      this.workletNode.port.postMessage({
+        type: 'LOAD_SEQUENCE',
+        events: pending.events,
+        durationSeconds: pending.durationSeconds,
+        loopSingleTrack: pending.loopSingleTrack
+      });
+    }
   }
 
   /**
    * Parses a Standard MIDI File buffer into a sample-accurate event timeline
-   * and executes a GS Reset on the synthesizer before playback starts.
+   * and uploads it directly to the AudioWorklet sequencer.
    */
   public loadMidiBuffer(
     arrayBuffer: ArrayBuffer,
     fallbackTitle = 'UNTITLED.MID'
   ): { duration: number; title: string } {
-    if (!this.isInitialized || !this.module || !this.isLoaded) {
+    if (!this.isInitialized || !this.isLoaded) {
       throw new Error('SC55Synth must be initialized and ROMs loaded before loading MIDI.');
     }
 
@@ -694,12 +811,23 @@ export class SC55Synth {
     scheduled.sort((a, b) => (a.time !== b.time ? a.time - b.time : a.priority - b.priority));
 
     this.events = scheduled;
-    this.eventIndex = 0;
-    this.renderedFrames = 0;
     this.durationSeconds = midi.duration;
-    this.hasNotifiedEnded = false;
+    this.currentTimeSeconds = 0;
 
-    this.systemReset(1);
+    if (this.workletNode && this.isWorkletReady) {
+      this.workletNode.port.postMessage({
+        type: 'LOAD_SEQUENCE',
+        events: scheduled,
+        durationSeconds: midi.duration,
+        loopSingleTrack: this.loopSingleTrack
+      });
+    } else {
+      this.pendingSequenceLoad = {
+        events: scheduled,
+        durationSeconds: midi.duration,
+        loopSingleTrack: this.loopSingleTrack
+      };
+    }
 
     return {
       duration: midi.duration * 1000,
@@ -707,383 +835,136 @@ export class SC55Synth {
     };
   }
 
-  /**
-   * Seeks to a specific position in seconds, restoring active SysEx, Program Changes, and CCs.
-   */
   public seek(targetSeconds: number): void {
-    if (!this.isInitialized || !this.module || !this.isLoaded || this.events.length === 0) return;
+    if (!this.isInitialized || !this.isLoaded || this.events.length === 0) return;
 
     const clampedTarget = Math.max(0, Math.min(this.durationSeconds, targetSeconds));
-    this.systemReset(1);
-
-    const lastProgramChanges = new Map<number, Uint8Array>();
-    const lastCC = new Map<string, Uint8Array>();
-    const lastPitchBend = new Map<number, Uint8Array>();
-
-    let newIdx = 0;
-    while (newIdx < this.events.length && this.events[newIdx].time <= clampedTarget) {
-      const ev = this.events[newIdx];
-      const status = ev.raw[0];
-
-      if (status === 0xf0) {
-        this.sendMidiMessage(ev.raw);
-      } else {
-        const msgType = status & 0xf0;
-        const channel = status & 0x0f;
-        if (msgType === 0xc0) {
-          lastProgramChanges.set(channel, ev.raw);
-        } else if (msgType === 0xb0) {
-          lastCC.set(`${channel}_${ev.raw[1]}`, ev.raw);
-        } else if (msgType === 0xe0) {
-          lastPitchBend.set(channel, ev.raw);
-        }
-      }
-      newIdx++;
-    }
-
-    lastProgramChanges.forEach(raw => this.sendMidiMessage(raw));
-    lastCC.forEach(raw => this.sendMidiMessage(raw));
-    lastPitchBend.forEach(raw => this.sendMidiMessage(raw));
-
-    this.eventIndex = newIdx;
-    this.renderedFrames = Math.round(clampedTarget * this.getNativeSampleRate());
-    this.hasNotifiedEnded = false;
+    this.currentTimeSeconds = clampedTarget;
+    this.workletNode?.port.postMessage({
+      type: 'SEEK',
+      targetSeconds: clampedTarget
+    });
   }
 
   /**
-   * Starts Web Audio playback and initializes the sample-accurate audio rendering loop.
+   * Starts real-time AudioWorklet playback and activates the HTML5 <audio> MediaStream element.
    */
   public startAudio(): void {
-    if (!this.isInitialized || !this.isLoaded || !this.module) {
+    if (!this.isInitialized || !this.isLoaded || !this.audioCtx || !this.workletNode) {
       throw new Error('SC55Synth must be initialized and ROMs loaded before starting audio.');
     }
-
-    const emuSampleRate = this.getNativeSampleRate();
-
-    if (this.audioCtx) {
-      if (this.audioCtx.sampleRate === emuSampleRate) {
-        if (this.audioCtx.state === 'suspended') {
-          void this.audioCtx.resume();
-        }
-        return;
-      }
-      this.stopAudio();
-    }
-
-    const AudioContextClass =
-      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-
-    this.audioCtx = new AudioContextClass({
-      sampleRate: emuSampleRate,
-      latencyHint: 'playback'
-    });
 
     if (this.audioCtx.state === 'suspended') {
       void this.audioCtx.resume();
     }
 
-    // 8192 samples (~256 ms @ 32 kHz) provides ample headroom on mobile devices when screen locks
-    const bufferSize = 8192;
-    this.scriptNode = this.audioCtx.createScriptProcessor(bufferSize, 0, 2);
-
-    this.limiterNode = this.audioCtx.createDynamicsCompressor();
-    this.limiterNode.threshold.value = -1.0;
-    this.limiterNode.knee.value = 6.0;
-    this.limiterNode.ratio.value = 12.0;
-    this.limiterNode.attack.value = 0.002;
-    this.limiterNode.release.value = 0.05;
-
-    this.gainNode = this.audioCtx.createGain();
-    this.gainNode.gain.value = this.currentVolume;
-
-    const maxNativeFrames = Math.ceil(bufferSize * (33075 / Math.min(32000, this.audioCtx.sampleRate))) + 256;
-    const maxFloats = maxNativeFrames * 2;
-
-    if (!this.wasmAudioPtr) {
-      this.wasmAudioPtr = this.module._malloc(maxFloats * Float32Array.BYTES_PER_ELEMENT);
-      if (!this.wasmAudioPtr) {
-        throw new Error('Failed to allocate WASM audio buffer memory.');
-      }
+    if (this.backgroundAudioEl && this.backgroundAudioEl.paused) {
+      void this.backgroundAudioEl.play().catch(err => {
+        console.warn('[SC-55] Background <audio> play fallback:', err);
+        if (this.gainNode && this.audioCtx) {
+          try {
+            this.gainNode.disconnect();
+            this.gainNode.connect(this.audioCtx.destination);
+          } catch {
+            // Ignore reconnect errors
+          }
+        }
+      });
     }
 
-    const wasmPtr = this.wasmAudioPtr;
-
-    this.scriptNode.onaudioprocess = (e: AudioProcessingEvent) => {
-      if (!this.module || !this.audioCtx) return;
-
-      const outputL = e.outputBuffer.getChannelData(0);
-      const outputR = e.outputBuffer.getChannelData(1);
-      const frameCount = outputL.length;
-
-      const nativeFramesNeeded = Math.round(frameCount * (emuSampleRate / this.audioCtx.sampleRate));
-      let framesProcessed = 0;
-
-      while (framesProcessed < nativeFramesNeeded) {
-        const currentTimeSec = (this.renderedFrames + framesProcessed) / emuSampleRate;
-
-        while (
-          this.eventIndex < this.events.length &&
-          this.events[this.eventIndex].time <= currentTimeSec
-        ) {
-          this.sendMidiMessage(this.events[this.eventIndex].raw);
-          this.eventIndex++;
-        }
-
-        // Seamless zero-gap continuous loop when single-track repeat is active
-        if (
-          this.loopSingleTrack &&
-          this.events.length > 0 &&
-          this.eventIndex >= this.events.length &&
-          this.durationSeconds > 0 &&
-          currentTimeSec >= this.durationSeconds
-        ) {
-          for (let ch = 0; ch < 16; ch++) {
-            this.sendMidiMessage(new Uint8Array([0xb0 | ch, 123, 0]));
-          }
-          this.renderedFrames = -framesProcessed;
-          this.eventIndex = 0;
-          this.hasNotifiedEnded = false;
-          continue;
-        }
-
-        let framesToRender = nativeFramesNeeded - framesProcessed;
-        if (this.eventIndex < this.events.length) {
-          const nextEventFrame = Math.ceil(this.events[this.eventIndex].time * emuSampleRate);
-          const framesUntilNext = Math.max(1, nextEventFrame - (this.renderedFrames + framesProcessed));
-          if (framesUntilNext < framesToRender) {
-            framesToRender = framesUntilNext;
-          }
-        } else if (this.loopSingleTrack && this.durationSeconds > 0) {
-          const endFrame = Math.ceil(this.durationSeconds * emuSampleRate);
-          const framesUntilEnd = Math.max(1, endFrame - (this.renderedFrames + framesProcessed));
-          if (framesUntilEnd < framesToRender) {
-            framesToRender = framesUntilEnd;
-          }
-        }
-
-        const byteOffset = framesProcessed * 2 * Float32Array.BYTES_PER_ELEMENT;
-        const rendered = this.module._sc55_render_samples(wasmPtr + byteOffset, framesToRender);
-        if (rendered <= 0) {
-          break;
-        }
-        framesProcessed += rendered;
-      }
-
-      this.renderedFrames += framesProcessed;
-
-      if (framesProcessed <= 0) {
-        outputL.fill(0);
-        outputR.fill(0);
-        return;
-      }
-
-      const heapF32 = this.module.HEAPF32;
-      const baseIndex = wasmPtr / Float32Array.BYTES_PER_ELEMENT;
-
-      if (this.captureFramesRemaining > 0) {
-        const framesToCopy = Math.min(framesProcessed, this.captureFramesRemaining);
-        const slice = new Float32Array(framesToCopy * 2);
-        slice.set(heapF32.subarray(baseIndex, baseIndex + framesToCopy * 2));
-        this.captureChunks.push(slice);
-        this.captureFramesRemaining -= framesToCopy;
-
-        if (this.captureFramesRemaining === 0) {
-          this.exportCapturedWav(emuSampleRate);
-        }
-      }
-
-      if (framesProcessed === frameCount) {
-        for (let i = 0; i < frameCount; i++) {
-          outputL[i] = heapF32[baseIndex + i * 2];
-          outputR[i] = heapF32[baseIndex + i * 2 + 1];
-        }
-      } else {
-        const step = (framesProcessed - 1) / Math.max(1, frameCount - 1);
-        for (let i = 0; i < frameCount; i++) {
-          const srcPos = i * step;
-          const idx0 = Math.floor(srcPos);
-          const idx1 = Math.min(idx0 + 1, framesProcessed - 1);
-          const frac = srcPos - idx0;
-
-          const l0 = heapF32[baseIndex + idx0 * 2];
-          const l1 = heapF32[baseIndex + idx1 * 2];
-          const r0 = heapF32[baseIndex + idx0 * 2 + 1];
-          const r1 = heapF32[baseIndex + idx1 * 2 + 1];
-
-          outputL[i] = l0 + (l1 - l0) * frac;
-          outputR[i] = r0 + (r1 - r0) * frac;
-        }
-      }
-
-      // Allow 1.5s of reverb/cymbal decay tail after the final MIDI event before signaling completion
-      if (
-        !this.loopSingleTrack &&
-        this.events.length > 0 &&
-        this.eventIndex >= this.events.length &&
-        !this.hasNotifiedEnded &&
-        this.renderedFrames / emuSampleRate >= this.durationSeconds + 1.5
-      ) {
-        this.hasNotifiedEnded = true;
-        if (this.onEndedCallback) {
-          this.onEndedCallback();
-        }
-      }
-    };
-
-    this.scriptNode.connect(this.limiterNode);
-    this.limiterNode.connect(this.gainNode);
-    this.gainNode.connect(this.audioCtx.destination);
+    this.workletNode.port.postMessage({ type: 'PLAY' });
   }
 
   /**
-   * Stops audio playback and closes the Web Audio context.
+   * Pauses AudioWorklet rendering while keeping the loaded ROMs & AudioContext alive for instant resume.
    */
   public stopAudio(): void {
-    if (this.scriptNode) {
-      this.scriptNode.disconnect();
-      this.scriptNode = null;
+    this.workletNode?.port.postMessage({ type: 'PAUSE' });
+    if (this.backgroundAudioEl && !this.backgroundAudioEl.paused) {
+      this.backgroundAudioEl.pause();
+    }
+  }
+
+  private teardownAudioPipeline(): void {
+    if (this.backgroundAudioEl) {
+      try {
+        this.backgroundAudioEl.pause();
+        this.backgroundAudioEl.srcObject = null;
+      } catch {
+        // Ignore
+      }
+      this.backgroundAudioEl = null;
+    }
+    if (this.mediaStreamDest) {
+      try {
+        this.mediaStreamDest.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.mediaStreamDest = null;
+    }
+    if (this.workletNode) {
+      try {
+        this.workletNode.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.workletNode = null;
     }
     if (this.limiterNode) {
-      this.limiterNode.disconnect();
+      try {
+        this.limiterNode.disconnect();
+      } catch {
+        // Ignore
+      }
       this.limiterNode = null;
     }
     if (this.gainNode) {
-      this.gainNode.disconnect();
+      try {
+        this.gainNode.disconnect();
+      } catch {
+        // Ignore
+      }
       this.gainNode = null;
     }
     if (this.audioCtx) {
       void this.audioCtx.close();
       this.audioCtx = null;
     }
+    this.isWorkletReady = false;
   }
 
-  /**
-   * Sends raw MIDI message bytes to the emulator using a pre-allocated scratch buffer
-   * to avoid heap allocations inside the real-time audio loop.
-   */
   public sendMidiMessage(data: Uint8Array): void {
-    if (!this.isInitialized || !this.module || !this.isLoaded || data.length === 0) return;
-
-    if (this.wasmMidiPtr && data.length <= MIDI_SCRATCH_BUFFER_SIZE) {
-      this.module.HEAPU8.set(data, this.wasmMidiPtr);
-      this.module._sc55_send_midi_bytes(this.wasmMidiPtr, data.length);
-      return;
-    }
-
-    const ptr = this.module._malloc(data.length);
-    if (!ptr) return;
-
-    try {
-      this.module.HEAPU8.set(data, ptr);
-      this.module._sc55_send_midi_bytes(ptr, data.length);
-    } finally {
-      this.module._free(ptr);
-    }
+    if (!this.isInitialized || !this.isLoaded || data.length === 0) return;
+    this.workletNode?.port.postMessage({
+      type: 'MIDI_BYTES',
+      raw: data
+    });
   }
 
-  /**
-   * Sends a single MIDI byte.
-   */
   public sendMidiByte(byte: number): void {
-    if (!this.isInitialized || !this.module || !this.isLoaded) return;
-    this.module._sc55_send_midi_byte(byte);
+    if (!this.isInitialized || !this.isLoaded) return;
+    this.workletNode?.port.postMessage({
+      type: 'MIDI_BYTES',
+      raw: new Uint8Array([byte & 0xff])
+    });
   }
 
-  /**
-   * Triggers a system reset on the emulator core (1 = GS Reset, 2 = GM Reset).
-   */
   public systemReset(resetType = 1): void {
-    if (!this.isInitialized || !this.module || !this.isLoaded) return;
-    this.module._sc55_system_reset(resetType);
-  }
-
-  public startWavCapture(seconds = 5): void {
-    if (!this.isLoaded) {
-      console.warn('[SC-55] First play the MIDI file.');
-      return;
-    }
-    const sampleRate = this.getNativeSampleRate();
-    this.captureChunks = [];
-    this.captureFramesRemaining = Math.round(sampleRate * seconds);
-    console.log(`[SC-55] Recording ${seconds} sec. of RAW WASM audio at ${sampleRate} Hz...`);
-  }
-
-  private exportCapturedWav(sampleRate: number): void {
-    let totalFloats = 0;
-    for (const chunk of this.captureChunks) totalFloats += chunk.length;
-
-    const dataSize = totalFloats * 2;
-    const buffer = new ArrayBuffer(44 + dataSize);
-    const view = new DataView(buffer);
-    const writeStr = (off: number, s: string) => {
-      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
-    };
-
-    writeStr(0, 'RIFF');
-    view.setUint32(4, 36 + dataSize, true);
-    writeStr(8, 'WAVE');
-    writeStr(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 2, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 4, true);
-    view.setUint16(32, 4, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, 'data');
-    view.setUint32(40, dataSize, true);
-
-    let offset = 44;
-    for (const chunk of this.captureChunks) {
-      for (let i = 0; i < chunk.length; i++) {
-        const clamped = Math.max(-1, Math.min(1, chunk[i]));
-        view.setInt16(offset, Math.round(clamped * 32767), true);
-        offset += 2;
-      }
-    }
-    this.captureChunks = [];
-
-    const url = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sc55_raw_${this.currentRomSet}_${sampleRate}Hz.wav`;
-    a.click();
-    URL.revokeObjectURL(url);
-    console.log('[SC-55] File downloaded!');
+    if (!this.isInitialized || !this.isLoaded) return;
+    this.workletNode?.port.postMessage({
+      type: 'SYSTEM_RESET',
+      resetType
+    });
   }
 
   /**
-   * Cleans up resources, memory, and destroys the emulator instance.
+   * Stops active sequence playback on component unmount while keeping the AudioWorklet
+   * and loaded ROMs alive so React StrictMode remounts do not destroy an initializing worklet.
    */
   public destroy(): void {
     this.stopAudio();
     this.clearSequence();
-    if (this.module) {
-      if (this.wasmAudioPtr) {
-        try {
-          this.module._free(this.wasmAudioPtr);
-        } catch {
-          // Ignore memory free errors during teardown
-        }
-        this.wasmAudioPtr = 0;
-      }
-      if (this.wasmMidiPtr) {
-        try {
-          this.module._free(this.wasmMidiPtr);
-        } catch {
-          // Ignore memory free errors during teardown
-        }
-        this.wasmMidiPtr = 0;
-      }
-      try {
-        this.module._sc55_destroy();
-      } catch (e) {
-        console.error('Error during SC55 destroy:', e);
-      }
-      this.module = null;
-    }
-    this.isInitialized = false;
-    this.isLoaded = false;
   }
 }
 

@@ -46,7 +46,7 @@ export const SC55LcdDisplay: React.FC<SC55LcdDisplayProps> = ({
             const canvas = canvasRef.current;
             const info = getLcdBufferInfo();
 
-            if (canvas && info && info.ptr > 0 && info.heapU8) {
+            if (canvas && info && info.ptr >= 0 && info.heapU8) {
                 const { ptr, width, height, stridePixels, heapU8 } = info;
 
                 if (canvas.width !== width || canvas.height !== height) {
