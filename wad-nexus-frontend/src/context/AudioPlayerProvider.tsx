@@ -67,7 +67,10 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const adlMidiRef = useRef<AdlMidi | null>(null);
     const juergenRef = useRef<JuergenPlayerInstance | null>(null);
     const masterGainRef = useRef<GainNode | null>(null);
+    const [stereoTapNode, setStereoTapNode] = useState<AudioNode | null>(null);
     const onTrackEndedRef = useRef<(() => void) | null>(null);
+    const onPreviousTrackRef = useRef<(() => void) | null>(null);
+    const onNextTrackRef = useRef<(() => void) | null>(null);
 
     const [activeProfile, setActiveProfileState] = useState<ProfileType>('nuked');
     const [selectedBankId, setSelectedBankId] = useState<number>(0);
@@ -118,6 +121,32 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (onTrackEndedRef.current) {
             onTrackEndedRef.current();
         }
+    }, []);
+
+    const registerOnPreviousTrack = useCallback((handler: (() => void) | null) => {
+        onPreviousTrackRef.current = handler;
+    }, []);
+
+    const registerOnNextTrack = useCallback((handler: (() => void) | null) => {
+        onNextTrackRef.current = handler;
+    }, []);
+
+    const notifyPreviousTrack = useCallback(() => {
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+            void audioCtxRef.current.resume();
+        }
+        onPreviousTrackRef.current?.();
+    }, []);
+
+    const notifyNextTrack = useCallback(() => {
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+            void audioCtxRef.current.resume();
+        }
+        onNextTrackRef.current?.();
+    }, []);
+
+    const registerStereoTap = useCallback((node: AudioNode | null) => {
+        setStereoTapNode(node);
     }, []);
 
     const [playbackState, setPlaybackState] = useState<PlaybackState>({
@@ -207,15 +236,20 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         });
 
         safeSetHandler('nexttrack', () => {
-            notifyTrackEnded();
+            notifyNextTrack();
+        });
+
+        safeSetHandler('previoustrack', () => {
+            notifyPreviousTrack();
         });
 
         return () => {
             safeSetHandler('play', null);
             safeSetHandler('pause', null);
+            safeSetHandler('previoustrack', null);
             safeSetHandler('nexttrack', null);
         };
-    }, [notifyTrackEnded]);
+    }, [notifyNextTrack, notifyPreviousTrack]);
 
     // Keep AudioContext alive if OS tries to suspend it on screen lock / tab hide while playing
     useEffect(() => {
@@ -497,7 +531,13 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 playAllMode,
                 setPlayAllMode,
                 registerOnTrackEnded,
-                notifyTrackEnded
+                notifyTrackEnded,
+                registerOnPreviousTrack,
+                notifyPreviousTrack,
+                registerOnNextTrack,
+                notifyNextTrack,
+                stereoTapNode,
+                registerStereoTap
             }}
         >
             {children}

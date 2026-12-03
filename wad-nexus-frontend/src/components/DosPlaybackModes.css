@@ -1,52 +1,266 @@
-.dos-modes-group {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    margin-left: auto;
-    font-family: 'Courier New', Courier, monospace;
-}
+/* ==========================================================================
+   Winamp 2.x Toggle & Radio Buttons (Shared Appearance)
+   ========================================================================== */
 
-.dos-checkbox-label {
+.winamp-toggle-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    background: linear-gradient(180deg, #b8bcc8 0%, #8b90a0 50%, #6c7080 100%);
+    color: #1a1c24;
+    border-top: 2px solid #e4e7f0;
+    border-left: 2px solid #e4e7f0;
+    border-right: 2px solid #3a3d4a;
+    border-bottom: 2px solid #3a3d4a;
+    border-radius: 1px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
     cursor: pointer;
     user-select: none;
-    color: #aaaaaa;
-    font-size: 0.95rem;
-    font-weight: bold;
-    padding: 4px 6px;
-    border: 1px solid transparent;
-    transition: color 0.1s ease, border-color 0.1s ease;
+    box-sizing: border-box;
 }
 
-.dos-checkbox-label:hover {
-    color: #ffff00;
-    border-color: #555555;
+.winamp-toggle-btn:hover:not(.is-disabled) {
+    background: linear-gradient(180deg, #c9cdd8 0%, #9ba0b0 50%, #7a7e8f 100%);
+    color: #0f1117;
 }
 
-.dos-checkbox-label.is-checked {
-    color: #00ff00;
+/* Pressed / active Winamp toggle state */
+.winamp-toggle-btn:active:not(.is-disabled),
+.winamp-toggle-btn.is-checked {
+    background: linear-gradient(180deg, #646878 0%, #7d8192 100%);
+    border-top: 2px solid #2b2d38;
+    border-left: 2px solid #2b2d38;
+    border-right: 2px solid #cfd3e0;
+    border-bottom: 2px solid #cfd3e0;
+    box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.6);
 }
 
+/* Hide native browser checkbox/radio circles */
 .dos-checkbox-input {
     position: absolute;
     opacity: 0;
     width: 0;
     height: 0;
+    margin: 0;
     pointer-events: none;
+    appearance: none;
+    -webkit-appearance: none;
 }
 
-.dos-checkbox-box {
-    color: #ffffff;
-    letter-spacing: 0;
+/* LED indicator: 1px wider than tall, centered vertically before text */
+.winamp-toggle-led {
+    display: inline-block;
+    flex-shrink: 0;
+    background-color: #1b2a1e;
+    border-top: 1px solid #12141a;
+    border-left: 1px solid #12141a;
+    border-right: 1px solid #a6aab8;
+    border-bottom: 1px solid #a6aab8;
+    box-sizing: border-box;
+    transition: background-color 0.08s ease, box-shadow 0.08s ease;
 }
 
-.dos-checkbox-label.is-checked .dos-checkbox-box {
-    color: #00ff00;
-    text-shadow: 0 0 4px rgba(0, 255, 0, 0.6);
+/* Lit bright Winamp green LED */
+.winamp-toggle-btn.is-checked .winamp-toggle-led {
+    background-color: #00ff2a;
+    border-color: #0b3d14;
+    box-shadow:
+        0 0 4px #00ff2a,
+        0 0 7px rgba(0, 255, 42, 0.75);
 }
 
-.dos-checkbox-label:focus-within {
+.winamp-toggle-text {
+    font-weight: 800;
+    line-height: 1;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.winamp-toggle-btn.is-checked .winamp-toggle-text {
+    color: #101218;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.winamp-toggle-btn:focus-within {
     outline: 1px dashed #ffff00;
+    outline-offset: 2px;
+}
+
+/* ==========================================================================
+   REPEAT & ALL Compact Buttons (75% of 30px transport button height = 22px)
+   ========================================================================== */
+
+.dos-modes-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    background-color: #191922;
+    padding: 3px;
+    margin-top: 15px;
+    border: 1px solid #45475a;
+    box-shadow: inset 1px 1px 0 #0b0b0f, inset -1px -1px 0 #585b70;
+    font-family: Arial, Helvetica, sans-serif;
+}
+
+.dos-modes-group .winamp-toggle-btn {
+    height: 22px;
+    gap: 5px;
+    padding: 0 8px 0 6px;
+}
+
+.dos-modes-group .winamp-toggle-btn:active,
+.dos-modes-group .winamp-toggle-btn.is-checked {
+    padding-top: 1px;
+    padding-left: 7px;
+    padding-right: 7px;
+}
+
+.dos-modes-group .winamp-toggle-led {
+    width: 6px;
+    height: 5px;
+}
+
+.dos-modes-group .winamp-toggle-text {
+    font-size: 0.65rem;
+    letter-spacing: 0.5px;
+}
+
+/* ==========================================================================
+   Winamp 2.x ROMSET Radio Group (Independent Size), Sample Rate & Clear ROMs
+   ========================================================================== */
+
+.winamp-romset-row {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.winamp-radio-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background-color: transparent;
+    padding: 0;
+    border: none;
+    box-shadow: none;
+    font-family: Arial, Helvetica, sans-serif;
+}
+
+.winamp-radio-btn {
+    min-width: 86px;
+    height: 28px;
+    gap: 7px;
+    padding: 0 10px;
+    white-space: nowrap;
+}
+
+.winamp-radio-btn:active:not(.is-disabled),
+.winamp-radio-btn.is-checked {
+    padding-top: 1px;
+    padding-left: 9px;
+    padding-right: 7px;
+}
+
+.winamp-radio-btn .winamp-toggle-led {
+    width: 7px;
+    height: 6px;
+}
+
+.winamp-radio-btn .winamp-toggle-text {
+    font-size: 0.74rem;
+    letter-spacing: 0.6px;
+}
+
+.winamp-radio-btn.is-disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+/* Winamp 2.x Digital Sample Rate Readout ([ 32 ] kHz) */
+.winamp-samplerate-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-family: Arial, Helvetica, sans-serif;
+    user-select: none;
+}
+
+.winamp-lcd-digits {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    background-color: transparent;
+    border: none;
+    color: #00ff2a;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 0.88rem;
+    font-weight: bold;
+    letter-spacing: 0.8px;
+    text-shadow: 0 0 5px rgba(0, 255, 42, 0.75);
+}
+
+.winamp-lcd-unit {
+    color: #c8ccd8;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: none;
+}
+
+/* Styled Winamp Playlist-style Service / Eject Button for CLEAR ROMS */
+.winamp-clear-roms-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    margin-top: 2px;
+    padding: 0 8px;
+    background: linear-gradient(180deg, #9a9ea8 0%, #727682 50%, #585c68 100%);
+    color: #16181f;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 0.65rem;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    border-top: 2px solid #cfd3de;
+    border-left: 2px solid #cfd3de;
+    border-right: 2px solid #2e313b;
+    border-bottom: 2px solid #2e313b;
+    border-radius: 1px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+    cursor: pointer;
+    user-select: none;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
+    box-sizing: border-box;
+}
+
+.winamp-clear-roms-btn:hover:not(:disabled) {
+    background: linear-gradient(180deg, #b88a8a 0%, #8f5c5c 50%, #734343 100%);
+    color: #ffffff;
+    border-top-color: #e6b8b8;
+    border-left-color: #e6b8b8;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.winamp-clear-roms-btn:active:not(:disabled) {
+    border-top: 2px solid #24262e;
+    border-left: 2px solid #24262e;
+    border-right: 2px solid #c2c6d1;
+    border-bottom: 2px solid #c2c6d1;
+    padding-top: 1px;
+}
+
+.winamp-clear-roms-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.winamp-clear-roms-dot {
+    width: 6px;
+    height: 6px;
+    background-color: #ff3b30;
+    border: 1px solid #3d0c09;
+    box-shadow: 0 0 4px rgba(255, 59, 48, 0.8);
 }

@@ -1,6 +1,6 @@
 /**
  * @file DosPlaybackModes.tsx
- * @brief DOS-styled Repeat and All playback mode checkboxes shared across all audio players.
+ * @brief Winamp 2.x styled Repeat and All toggle buttons with green LED indicators.
  */
 
 import React from 'react';
@@ -18,7 +18,7 @@ export const DosPlaybackModes: React.FC = () => {
     return (
         <div className="dos-modes-group" role="group" aria-label="Playback loop and playlist modes">
             <label
-                className={`dos-checkbox-label ${repeatMode ? 'is-checked' : ''}`}
+                className={`winamp-toggle-btn ${repeatMode ? 'is-checked' : ''}`}
                 title={
                     playAllMode
                         ? 'Repeat entire playlist continuously'
@@ -31,12 +31,12 @@ export const DosPlaybackModes: React.FC = () => {
                     checked={repeatMode}
                     onChange={(e) => setRepeatMode(e.target.checked)}
                 />
-                <span className="dos-checkbox-box">[{repeatMode ? 'X' : ' '}]</span>
-                <span>REPEAT</span>
+                <span className="winamp-toggle-led" aria-hidden="true" />
+                <span className="winamp-toggle-text">REPEAT</span>
             </label>
 
             <label
-                className={`dos-checkbox-label ${playAllMode ? 'is-checked' : ''}`}
+                className={`winamp-toggle-btn ${playAllMode ? 'is-checked' : ''}`}
                 title="Play all tracks in the active playlist sequentially"
             >
                 <input
@@ -45,8 +45,8 @@ export const DosPlaybackModes: React.FC = () => {
                     checked={playAllMode}
                     onChange={(e) => setPlayAllMode(e.target.checked)}
                 />
-                <span className="dos-checkbox-box">[{playAllMode ? 'X' : ' '}]</span>
-                <span>ALL</span>
+                <span className="winamp-toggle-led" aria-hidden="true" />
+                <span className="winamp-toggle-text">ALL</span>
             </label>
         </div>
     );

@@ -85,23 +85,94 @@
     text-align: center;
 }
 
-.dos-btn {
+/* Rounded pill buttons for ROMSET / Bank toggles */
+.dos-pill-btn {
     background: none;
-    border: none;
-    color: #00ff00;
+    border: 1px solid #dedddd;
+    border-radius: 25px;
+    color: #fdfdfd;
     font-family: inherit;
-    font-size: 1.1rem;
+    font-weight: normal;
+    font-size: 1.07rem;
     cursor: pointer;
     padding: 5px 15px;
+    transition: background-color 0.12s ease, color 0.12s ease;
 }
 
-.dos-btn:hover:not(:disabled) {
-    background-color: #aaaaaa;
+.dos-pill-btn:hover:not(:disabled) {
+    background-color: #dedddd;
     color: #000000;
 }
 
-.dos-btn.btn-danger {
-    color: #ff5555;
+.dos-pill-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+/* Classic Winamp 2.x Beveled Transport Buttons (1.5x height, aligned with progress blocks) */
+.winamp-transport {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background-color: #191922;
+    padding: 4px;
+    margin-left: 57px; /* 45px (.dos-time min-width) + 12px (.dos-progress-container gap) */
+    margin-top: 6px;
+    border: 1px solid #45475a;
+    box-shadow: inset 1px 1px 0 #0b0b0f, inset -1px -1px 0 #585b70;
+}
+
+.winamp-btn {
+    width: 40px;
+    height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(180deg, #b8bcc8 0%, #8b90a0 50%, #6c7080 100%);
+    color: #1e2029;
+    border-top: 2px solid #e4e7f0;
+    border-left: 2px solid #e4e7f0;
+    border-right: 2px solid #3a3d4a;
+    border-bottom: 2px solid #3a3d4a;
+    border-radius: 1px;
+    padding: 0;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+    user-select: none;
+}
+
+.winamp-btn svg {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
+    filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.35));
+}
+
+.winamp-btn:hover:not(:disabled) {
+    background: linear-gradient(180deg, #c9cdd8 0%, #9ba0b0 50%, #7a7e8f 100%);
+    color: #0f1117;
+}
+
+/* Pressed Winamp button state (inverted bevel + 1px shift) */
+.winamp-btn:active:not(:disabled),
+.winamp-btn.is-active {
+    background: linear-gradient(180deg, #646878 0%, #7d8192 100%);
+    border-top: 2px solid #2b2d38;
+    border-left: 2px solid #2b2d38;
+    border-right: 2px solid #cfd3e0;
+    border-bottom: 2px solid #cfd3e0;
+    padding-top: 2px;
+    padding-left: 2px;
+    box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.6);
+}
+
+.winamp-btn.is-active {
+    color: #00e640;
+}
+
+.winamp-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 /* DOS Progress Bar container */
@@ -110,7 +181,7 @@
     align-items: center;
     gap: 12px;
     width: 100%;
-    margin: 15px 0;
+    margin: 15px 0 10px 0;
     user-select: none;
 }
 
@@ -171,10 +242,10 @@
 .dos-player-footer {
     display: flex;
     justify-content: space-between;
-    align-items: flex-end;
+    align-items: center;
     gap: 28px;
     width: 100%;
-    margin-top: 15px;
+    margin-top: 10px;
 }
 
 /* Volume control outer container */

@@ -463,6 +463,10 @@ export class SC55Synth {
     }
   }
 
+  public getOutputNode(): AudioNode | null {
+    return this.gainNode;
+  }
+
   /**
    * Initializes the main-thread validation WASM core and caches the raw `.wasm` binary.
    */

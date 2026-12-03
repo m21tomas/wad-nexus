@@ -7,6 +7,8 @@ export type ProfileType = 'nuked' | 'dosbox' | 'light' | 'full';
 export interface MetaInfo {
     title: string;
     author: string;
+    format?: string;
+    bpm?: number;
 }
 
 export interface PlaybackState {
@@ -57,6 +59,12 @@ export interface AudioPlayerContextType {
     setPlayAllMode: (enabled: boolean) => void;
     registerOnTrackEnded: (handler: (() => void) | null) => void;
     notifyTrackEnded: () => void;
+    registerOnPreviousTrack: (handler: (() => void) | null) => void;
+    notifyPreviousTrack: () => void;
+    registerOnNextTrack: (handler: (() => void) | null) => void;
+    notifyNextTrack: () => void;
+    stereoTapNode: AudioNode | null;
+    registerStereoTap: (node: AudioNode | null) => void;
 }
 
 export const AudioPlayerContext = createContext<AudioPlayerContextType | null>(null);

@@ -3,7 +3,10 @@ import './ChiptunePlayer.css';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
+import { WinampTransportControls } from './WinampTransportControls';
+import { extractAudioMetadata } from '../services/metadataParser';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import { StereoMonoIndicator } from './StereoMonoIndicator';
 
 interface ChiptunePlayerProps {
     fileUrl: string;
@@ -55,10 +58,14 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         playbackState,
         setPlaybackState,
         updateVolume,
+        selectedTrack,
         setForcedPlay,
         repeatMode,
         playAllMode,
-        notifyTrackEnded
+        notifyTrackEnded,
+        notifyPreviousTrack,
+        notifyNextTrack,
+        registerStereoTap
     } = useAudioPlayer();
 
     const isEngineReady = Boolean(window.ScriptNodePlayer && window.backend_AdPlug);
@@ -70,6 +77,11 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
     useEffect(() => {
         fileUrlRef.current = fileUrl;
     }, [fileUrl]);
+
+    const selectedTrackRef = useRef(selectedTrack);
+    useEffect(() => {
+        selectedTrackRef.current = selectedTrack;
+    }, [selectedTrack]);
 
     const volumeRef = useRef(playbackState.volume);
     useEffect(() => {
@@ -86,7 +98,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         useEndlessCxxRef.current = useEndlessCxx;
     }, [useEndlessCxx]);
 
-    const startPlaybackRef = useRef<(forcePlay?: boolean) => void>(() => {});
+    const startPlaybackRef = useRef<(forcePlay?: boolean) => void>(() => { });
     const moduleWaitTimerRef = useRef<number | null>(null);
 
     const clearModuleWaitTimer = useCallback(() => {
@@ -192,10 +204,9 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         }
 
         if (typeof backend._assertSyncNodeReadiness !== 'function') {
-            backend._assertSyncNodeReadiness = function () {};
+            backend._assertSyncNodeReadiness = function () { };
         }
 
-        // Create and resume global WebAudioContext synchronously inside user gesture
         window.ScriptNodePlayer._setGlobalWebAudioCtx();
         try {
             const audioCtx = typeof window.ScriptNodePlayer?.getWebAudioContext === 'function'
@@ -218,7 +229,6 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                 if (loadedOnce) return;
                 loadedOnce = true;
 
-                // Defer to next macrotask so PlayerImpl finishes assigning window.player
                 window.setTimeout(() => {
                     const activeInstance = window.ScriptNodePlayer.getInstance();
                     if (!activeInstance) {
@@ -250,20 +260,28 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                             }
 
                             activeInstance.play();
-                            // Apply saved user volume AFTER play() creates ScriptNodePlayer's internal GainNode
                             applyAdPlugVolume(activeInstance, volumeRef.current);
+                            const rawInstance = activeInstance as unknown as RawScriptNodePlayer;
+                            registerStereoTap(rawInstance._gainNode ?? rawInstance._node ?? null);
 
-                            let title = fallbackTitle;
-                            let author = 'Unknown Composer';
+                            let wasmTitle = '';
+                            let wasmAuthor = '';
 
                             if (activeInstance._backendAdapter) {
                                 const info = activeInstance._backendAdapter.getSongInfoMeta();
-                                const validTitle = typeof info.title === 'string' ? info.title.trim() : '';
-                                const validAuthor = typeof info.author === 'string' ? info.author.trim() : '';
-
-                                if (validTitle) title = validTitle;
-                                if (validAuthor) author = validAuthor;
+                                wasmTitle = typeof info.title === 'string' ? info.title.trim() : '';
+                                wasmAuthor = typeof info.author === 'string' ? info.author.trim() : '';
                             }
+
+                            const title = fallbackTitle || wasmTitle;
+                            const author = selectedTrackRef.current?.composer || wasmAuthor;
+
+                            const cleanUrl = currentUrlToPlay.split('?')[0].toLowerCase();
+                            const detectedFormat = cleanUrl.endsWith('.vgm') || cleanUrl.endsWith('.vgz')
+                                ? 'VGM (OPL3)'
+                                : cleanUrl.endsWith('.dro')
+                                    ? 'DOSBox DRO'
+                                    : 'AdLib / OPL';
 
                             setPlaybackState(prev => ({
                                 ...prev,
@@ -271,8 +289,34 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                                 isPlaying: true,
                                 isPaused: false,
                                 duration: maxTime,
-                                metaInfo: { title, author }
+                                metaInfo: { title, author, format: detectedFormat }
                             }));
+
+                            // Also inspect binary header (e.g., uncompressed VGM GD3 tags) if author is still empty
+                            if (!author) {
+                                void fetch(currentUrlToPlay)
+                                    .then(res => res.arrayBuffer())
+                                    .then(buf => {
+                                        const parsed = extractAudioMetadata(buf, { title, author });
+                                        if (parsed.author) {
+                                            setPlaybackState(prev =>
+                                                prev.activeEngine === 'juergen'
+                                                    ? {
+                                                        ...prev,
+                                                        metaInfo: {
+                                                            ...prev.metaInfo,
+                                                            author: parsed.author,
+                                                            format: parsed.format || prev.metaInfo.format
+                                                        }
+                                                    }
+                                                    : prev
+                                            );
+                                        }
+                                    })
+                                    .catch(() => {
+                                        // Ignore optional header inspection errors
+                                    });
+                            }
                         }
                     );
                 }, 0);
@@ -284,7 +328,7 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
                 [],
                 false,
                 triggerLoad,
-                () => {},
+                () => { },
                 () => {
                     if (isSingleTrackLoopRef.current) {
                         startPlaybackRef.current(true);
@@ -306,7 +350,6 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
             );
         };
 
-        // Wait until Emscripten WASM runtime finishes initializing (notReady becomes falsy)
         if (backend.Module?.notReady) {
             let attempts = 0;
             moduleWaitTimerRef.current = window.setInterval(() => {
@@ -330,7 +373,8 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         registerJuergenPlayer,
         setPlaybackState,
         fallbackTitle,
-        notifyTrackEnded
+        notifyTrackEnded,
+        registerStereoTap
     ]);
 
     useEffect(() => {
@@ -377,24 +421,42 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
         return `${minutes}:${remainingSeconds < 10 ? '0' : ''}${remainingSeconds}`;
     };
 
+    const displayTitle = isThisActive
+        ? playbackState.metaInfo.title
+        : fallbackTitle;
+
+    const displayAuthor = isThisActive
+        ? playbackState.metaInfo.author
+        : (selectedTrack?.composer || '');
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
                 <div className="dos-header-title">webAdPlug OPL3 Engine v2.0</div>
 
                 <div className="dos-screen">
-                    <div className="dos-row">
-                        <span className="dos-label">TITLE:</span>
-                        <span className="dos-value text-green">{isThisActive ? playbackState.metaInfo.title : fallbackTitle}</span>
-                    </div>
-                    <div className="dos-row">
-                        <span className="dos-label">AUTHOR:</span>
-                        <span className="dos-value text-cyan">{isThisActive ? playbackState.metaInfo.author : '---'}</span>
-                    </div>
+                    {displayTitle && (
+                        <div className="dos-row">
+                            <span className="dos-label">TITLE:</span>
+                            <span className="dos-value text-green">{displayTitle}</span>
+                        </div>
+                    )}
+
+                    {displayAuthor && (
+                        <div className="dos-row">
+                            <span className="dos-label">AUTHOR:</span>
+                            <span className="dos-value text-cyan">{displayAuthor}</span>
+                        </div>
+                    )}
+
                     <div className="dos-row">
                         <span className="dos-label">TIME:</span>
-                        <span className="dos-value text-yellow">{formatTime(isThisActive ? playbackState.currentTime : 0)}</span>
+                        <span className="dos-value text-yellow">
+                            {formatTime(isThisActive ? playbackState.currentTime : 0)}
+                            {isThisActive && playbackState.metaInfo.format ? ` (${playbackState.metaInfo.format})` : ''}
+                        </span>
                     </div>
+
                     <div className="dos-row">
                         <span className="dos-label">STATUS:</span>
                         <span className={`dos-value ${isThisActive && playbackState.isPlaying && !playbackState.isPaused ? 'text-blink' : ''}`}>
@@ -422,27 +484,26 @@ export default function ChiptunePlayer({ fileUrl, fallbackTitle, forcedPlay = fa
 
                 <div className="dos-player-footer">
                     <div className="dos-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <div>
-                            {!isEngineReady ? (
-                                <button className="dos-btn" disabled style={{ color: '#555', cursor: 'not-allowed' }}>
-                                    [ LOADING... ]
-                                </button>
-                            ) : (!playbackState.isPlaying || !isThisActive) ? (
-                                <button className="dos-btn" onClick={() => startPlayback(false)}>
-                                    [ PLAY ]
-                                </button>
-                            ) : null}
-
-                            <button className="dos-btn text-red" onClick={stopPlayback}>[ STOP ]</button>
-
-                            {isThisActive && !playbackState.isPaused && playbackState.isPlaying ? (
-                                <button className="dos-btn text-yellow" onClick={togglePause}>[ PAUSE ]</button>
-                            ) : isThisActive && playbackState.isPaused && playbackState.isPlaying ? (
-                                <button className="dos-btn text-green" onClick={togglePause}>[ RESUME ]</button>
-                            ) : null}
+                        <WinampTransportControls
+                            isPlaying={isThisActive && playbackState.isPlaying && !playbackState.isPaused}
+                            isPaused={isThisActive && playbackState.isPaused}
+                            disabled={!isEngineReady}
+                            onPrevious={notifyPreviousTrack}
+                            onPlay={() => {
+                                if (isThisActive && playbackState.isPaused) {
+                                    togglePause();
+                                } else {
+                                    startPlayback(false);
+                                }
+                            }}
+                            onPause={togglePause}
+                            onStop={stopPlayback}
+                            onNext={notifyNextTrack}
+                        />
+                        <div className="winamp-modes-column">
+                            <StereoMonoIndicator variant="plain" />
+                            <DosPlaybackModes />
                         </div>
-
-                        <DosPlaybackModes />
                     </div>
 
                     <DosVolumeBar

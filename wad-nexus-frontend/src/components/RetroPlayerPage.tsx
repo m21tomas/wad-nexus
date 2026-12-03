@@ -34,7 +34,9 @@ export default function RetroPlayerPage() {
     setEngineHandoff,
     repeatMode,
     playAllMode,
-    registerOnTrackEnded
+    registerOnTrackEnded,
+    registerOnPreviousTrack,
+    registerOnNextTrack
   } = useAudioPlayer();
 
   // MIDI synth engine selection: 'opl3', 'mt32', or 'sc55'
@@ -137,14 +139,20 @@ export default function RetroPlayerPage() {
     setMidiEngine(targetEngine);
   };
 
+  const getCurrentPlaylistTracks = useCallback(() => {
+    if (activeCollection.tracks.some((t) => t.id === selectedTrack.id)) {
+      return activeCollection.tracks;
+    }
+    return (
+      MUSIC_COLLECTIONS.find((c) => c.tracks.some((t) => t.id === selectedTrack.id))?.tracks ??
+      activeCollection.tracks
+    );
+  }, [activeCollection, selectedTrack.id]);
+
   const handleTrackEnded = useCallback(() => {
     if (!playAllMode) return;
 
-    const tracks = activeCollection.tracks.some((t) => t.id === selectedTrack.id)
-      ? activeCollection.tracks
-      : MUSIC_COLLECTIONS.find((c) => c.tracks.some((t) => t.id === selectedTrack.id))?.tracks ??
-      activeCollection.tracks;
-
+    const tracks = getCurrentPlaylistTracks();
     if (tracks.length === 0) return;
 
     const currentIdx = tracks.findIndex((t) => t.id === selectedTrack.id);
@@ -157,12 +165,47 @@ export default function RetroPlayerPage() {
       setSelectedTrack(tracks[0]);
       setForcedPlay(true);
     }
-  }, [playAllMode, repeatMode, activeCollection, selectedTrack, setSelectedTrack, setForcedPlay]);
+  }, [playAllMode, repeatMode, getCurrentPlaylistTracks, selectedTrack.id, setSelectedTrack, setForcedPlay]);
+
+  const handlePreviousTrack = useCallback(() => {
+    const tracks = getCurrentPlaylistTracks();
+    if (tracks.length === 0) return;
+
+    const currentIdx = tracks.findIndex((t) => t.id === selectedTrack.id);
+    const prevIdx = currentIdx <= 0 ? tracks.length - 1 : currentIdx - 1;
+
+    setSelectedTrack(tracks[prevIdx]);
+    setForcedPlay(true);
+  }, [getCurrentPlaylistTracks, selectedTrack.id, setSelectedTrack, setForcedPlay]);
+
+  const handleNextTrack = useCallback(() => {
+    const tracks = getCurrentPlaylistTracks();
+    if (tracks.length === 0) return;
+
+    const currentIdx = tracks.findIndex((t) => t.id === selectedTrack.id);
+    const nextIdx = currentIdx < 0 || currentIdx + 1 >= tracks.length ? 0 : currentIdx + 1;
+
+    setSelectedTrack(tracks[nextIdx]);
+    setForcedPlay(true);
+  }, [getCurrentPlaylistTracks, selectedTrack.id, setSelectedTrack, setForcedPlay]);
 
   useEffect(() => {
     registerOnTrackEnded(handleTrackEnded);
-    return () => registerOnTrackEnded(null);
-  }, [registerOnTrackEnded, handleTrackEnded]);
+    registerOnPreviousTrack(handlePreviousTrack);
+    registerOnNextTrack(handleNextTrack);
+    return () => {
+      registerOnTrackEnded(null);
+      registerOnPreviousTrack(null);
+      registerOnNextTrack(null);
+    };
+  }, [
+    registerOnTrackEnded,
+    handleTrackEnded,
+    registerOnPreviousTrack,
+    handlePreviousTrack,
+    registerOnNextTrack,
+    handleNextTrack
+  ]);
 
   const isMidiFile =
     selectedTrack?.url.toLowerCase().endsWith('.mid') ||

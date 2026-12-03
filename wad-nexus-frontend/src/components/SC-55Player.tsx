@@ -13,6 +13,9 @@ import { SC55RomDropzone } from './SC55RomDropzone';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
+import { extractAudioMetadata } from '../services/metadataParser';
+import { WinampTransportControls } from './WinampTransportControls';
+import { StereoMonoIndicator } from './StereoMonoIndicator';
 import './ChiptunePlayer.css';
 import './SC-55Player.css';
 
@@ -32,12 +35,16 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         playbackState,
         setPlaybackState,
         updateVolume,
+        selectedTrack,
         setForcedPlay,
         engineHandoff,
         setEngineHandoff,
         repeatMode,
         playAllMode,
-        notifyTrackEnded
+        notifyTrackEnded,
+        notifyPreviousTrack,
+        notifyNextTrack,
+        registerStereoTap
     } = useAudioPlayer();
 
     const [romSet, setRomSet] = useState<SC55RomSetType>(() => {
@@ -279,8 +286,13 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
             const detectedMode = detectMidiMode(arrayBuffer);
             setMidiMode(detectedMode);
 
-            const { duration, title } = sc55Synth.loadMidiBuffer(arrayBuffer, fallbackTitle);
+            const { duration } = sc55Synth.loadMidiBuffer(arrayBuffer, fallbackTitle);
             sc55Synth.setLoopSingleTrack(isSingleTrackLoop);
+
+            const meta = extractAudioMetadata(arrayBuffer, {
+                title: fallbackTitle,
+                author: selectedTrack?.composer
+            });
 
             if (initialSeekSeconds > 0) {
                 sc55Synth.seek(initialSeekSeconds);
@@ -301,9 +313,15 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                 isPaused: startPaused,
                 currentTime: startSec,
                 duration,
-                metaInfo: { title, author: detectedMode }
+                metaInfo: {
+                    title: meta.title,
+                    author: meta.author,
+                    format: meta.format,
+                    bpm: meta.bpm
+                }
             }));
 
+            registerStereoTap(sc55Synth.getOutputNode());
             if (!startPaused) {
                 sc55Synth.startAudio();
                 startUiTimer();
@@ -316,13 +334,15 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         isLoadingRom,
         fileUrl,
         fallbackTitle,
+        selectedTrack,
         isSingleTrackLoop,
         stopUiTimer,
         stopAllAudio,
         setPlaybackState,
         startUiTimer,
         stopPlayback,
-        notifyTrackEnded
+        notifyTrackEnded,
+        registerStereoTap
     ]);
 
     useEffect(() => {
@@ -352,6 +372,23 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
 
     const isThisActive = playbackState.activeEngine === 'sc55';
 
+    const displayTitle = isThisActive
+        ? playbackState.metaInfo.title
+        : fallbackTitle;
+
+    const displayAuthor = isThisActive
+        ? playbackState.metaInfo.author
+        : (selectedTrack?.composer || '');
+
+    const techParts: string[] = [];
+    if (isThisActive && playbackState.metaInfo.format) {
+        techParts.push(playbackState.metaInfo.format);
+    }
+    if (isThisActive && playbackState.metaInfo.bpm) {
+        techParts.push(`${playbackState.metaInfo.bpm} BPM`);
+    }
+    const displayInfo = techParts.join(' | ');
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -360,46 +397,85 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                 <div className="dos-screen">
                     <div className="dos-row">
                         <span className="dos-label">ROMSET:</span>
-                        <span className="dos-value">
-                            <button
-                                className={`dos-btn ${romSet === 'mkI' ? 'text-green' : ''}`}
-                                onClick={() => void handleRomSetChange('mkI')}
-                                disabled={isLoadingRom}
+                        <div className="winamp-romset-row">
+                            <div className="winamp-radio-group" role="radiogroup" aria-label="SC-55 ROM Set">
+                                <label
+                                    className={`winamp-toggle-btn winamp-radio-btn ${romSet === 'mkI' ? 'is-checked' : ''} ${isLoadingRom ? 'is-disabled' : ''}`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="sc55-romset"
+                                        className="dos-checkbox-input"
+                                        checked={romSet === 'mkI'}
+                                        disabled={isLoadingRom}
+                                        onChange={() => void handleRomSetChange('mkI')}
+                                    />
+                                    <span className="winamp-toggle-led" aria-hidden="true" />
+                                    <span className="winamp-toggle-text">MK I</span>
+                                </label>
+
+                                <label
+                                    className={`winamp-toggle-btn winamp-radio-btn ${romSet === 'mkII' ? 'is-checked' : ''} ${isLoadingRom ? 'is-disabled' : ''}`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="sc55-romset"
+                                        className="dos-checkbox-input"
+                                        checked={romSet === 'mkII'}
+                                        disabled={isLoadingRom}
+                                        onChange={() => void handleRomSetChange('mkII')}
+                                    />
+                                    <span className="winamp-toggle-led" aria-hidden="true" />
+                                    <span className="winamp-toggle-text">MK II</span>
+                                </label>
+                            </div>
+
+                            <div
+                                className="winamp-samplerate-box"
+                                title={`Native DAC Sample Rate: ${romSet === 'mkII' ? '33,075 Hz' : '32,000 Hz'}`}
                             >
-                                [ v1.21 (32 kHz) ]
-                            </button>
-                            <button
-                                className={`dos-btn ${romSet === 'mkII' ? 'text-green' : ''}`}
-                                onClick={() => void handleRomSetChange('mkII')}
-                                disabled={isLoadingRom}
-                                style={{ marginLeft: '8px' }}
-                            >
-                                [ mkII (33.075 kHz) ]
-                            </button>
+                                <span className="winamp-lcd-digits">
+                                    {romSet === 'mkII' ? '33' : '32'}
+                                </span>
+                                <span className="winamp-lcd-unit">kHz</span>
+                            </div>
+
+                            <StereoMonoIndicator />
+                            
                             {romInventory && romInventory.storedFiles.size > 0 && (
                                 <button
                                     type="button"
-                                    className="dos-rom-clear-btn"
+                                    className="winamp-clear-roms-btn"
                                     onClick={() => void handleClearRoms()}
                                     disabled={isLoadingRom}
                                     title="Remove cached ROM files from browser IndexedDB"
                                 >
-                                    [ CLEAR ROMS ]
+                                    <span className="winamp-clear-roms-dot" aria-hidden="true" />
+                                    <span>CLEAR ROMS</span>
                                 </button>
                             )}
-                        </span>
+                        </div>
                     </div>
 
-                    <div className="dos-row">
-                        <span className="dos-label">TITLE:</span>
-                        <span className="dos-value text-green">
-                            {isThisActive ? playbackState.metaInfo.title : fallbackTitle}
-                        </span>
-                    </div>
+                    {displayTitle && (
+                        <div className="dos-row">
+                            <span className="dos-label">TITLE:</span>
+                            <span className="dos-value text-green">{displayTitle}</span>
+                        </div>
+                    )}
+
+                    {displayAuthor && (
+                        <div className="dos-row">
+                            <span className="dos-label">AUTHOR:</span>
+                            <span className="dos-value text-cyan">{displayAuthor}</span>
+                        </div>
+                    )}
 
                     <div className="dos-row">
                         <span className="dos-label">MODE:</span>
-                        <span className="dos-value text-yellow">{midiMode}</span>
+                        <span className="dos-value text-yellow">
+                            {midiMode}{displayInfo ? ` (${displayInfo})` : ''}
+                        </span>
                     </div>
 
                     <div className="dos-row">
@@ -408,7 +484,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                             {isLoadingRom
                                 ? 'LOADING ROMS...'
                                 : isThisActive && playbackState.isPlaying
-                                    ? `PLAYING ROLAND SC-55 GS (${romSet === 'mkII' ? '33.075 kHz' : '32 kHz'})`
+                                    ? `PLAYING ROLAND SC-55 GS ${romSet === 'mkII' ? '33075 Hz' : '32 kHz'}`
                                     : isThisActive && playbackState.isPaused
                                         ? 'PAUSED'
                                         : lcdStatus}
@@ -444,33 +520,28 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
 
                 <div className="dos-player-footer">
                     <div className="dos-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <div>
-                            {!isThisActive || (!playbackState.isPlaying && !playbackState.isPaused) ? (
-                                <button
-                                    className="dos-btn"
-                                    onClick={() => void startPlayback(0, false)}
-                                    disabled={!isEngineReady || isLoadingRom}
-                                >
-                                    [ PLAY SC-55 ]
-                                </button>
-                            ) : null}
-
-                            {isThisActive && playbackState.isPlaying ? (
-                                <button className="dos-btn text-yellow" onClick={handlePause}>
-                                    [ PAUSE ]
-                                </button>
-                            ) : null}
-
-                            {isThisActive && playbackState.isPaused ? (
-                                <button className="dos-btn text-green" onClick={handleResume}>
-                                    [ RESUME ]
-                                </button>
-                            ) : null}
-
-                            <button className="dos-btn text-red" onClick={stopPlayback}>
-                                [ STOP ]
-                            </button>
-                        </div>
+                        <WinampTransportControls
+                            isPlaying={isThisActive && playbackState.isPlaying}
+                            isPaused={isThisActive && playbackState.isPaused}
+                            disabled={!isEngineReady || isLoadingRom}
+                            onPrevious={notifyPreviousTrack}
+                            onPlay={() => {
+                                if (isThisActive && playbackState.isPaused) {
+                                    handleResume();
+                                } else {
+                                    void startPlayback(0, false);
+                                }
+                            }}
+                            onPause={() => {
+                                if (isThisActive && playbackState.isPaused) {
+                                    handleResume();
+                                } else {
+                                    handlePause();
+                                }
+                            }}
+                            onStop={stopPlayback}
+                            onNext={notifyNextTrack}
+                        />
 
                         <DosPlaybackModes />
                     </div>

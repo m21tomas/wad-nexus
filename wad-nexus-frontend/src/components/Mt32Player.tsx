@@ -12,6 +12,9 @@ import { MT32RomDropzone } from './MT32RomDropzone';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
+import { WinampTransportControls } from './WinampTransportControls';
+import { extractAudioMetadata } from '../services/metadataParser';
+import { StereoMonoIndicator } from './StereoMonoIndicator';
 import './ChiptunePlayer.css';
 
 interface Mt32PlayerProps {
@@ -38,12 +41,16 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         playbackState,
         setPlaybackState,
         updateVolume,
+        selectedTrack,
         setForcedPlay,
         engineHandoff,
         setEngineHandoff,
         repeatMode,
         playAllMode,
-        notifyTrackEnded
+        notifyTrackEnded,
+        notifyPreviousTrack,
+        notifyNextTrack,
+        registerStereoTap
     } = useAudioPlayer();
 
     const [romSet, setRomSet] = useState<MT32RomSetType>(() => {
@@ -147,7 +154,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         setLcdDisplay(targetSet === 'cm32l' ? 'ROLAND CM-32L READY' : 'ROLAND MT-32 READY');
     }, [silenceAllNotes, createMt32ResetSysEx, handleSysEx]);
 
-    const parseMidiEvents = useCallback((buffer: ArrayBuffer): { events: MidiEvent[]; duration: number; title: string } => {
+    const parseMidiEvents = useCallback((buffer: ArrayBuffer): { events: MidiEvent[]; duration: number } => {
         const midi = new Midi(buffer);
         const events: MidiEvent[] = [];
 
@@ -211,8 +218,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         }
 
         events.sort((a, b) => a.time - b.time);
-        return { events, duration: midi.duration * 1000, title: midi.name || fallbackTitle };
-    }, [fallbackTitle]);
+        return { events, duration: midi.duration * 1000 };
+    }, []);
 
     const stopPlayback = useCallback(() => {
         if (timerRef.current) {
@@ -449,7 +456,6 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             const totalSec = durationSecondsRef.current;
             const isSingleTrackLoop = repeatModeRef.current && !playAllModeRef.current;
 
-            // Seamless continuous loop without resetting synth reverb or reloading MIDI
             if (
                 isSingleTrackLoop &&
                 parsedEventsRef.current.length > 0 &&
@@ -553,6 +559,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
         mt32Synth.connectAudio(ctx, gainNodeRef.current);
         gainNodeRef.current.connect(ctx.destination);
+        registerStereoTap(gainNodeRef.current);
 
         try {
             const response = await fetch(fileUrl);
@@ -562,7 +569,12 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             const detectedMode = detectMidiMode(arrayBuffer);
             setMidiMode(detectedMode);
 
-            const { events, duration, title } = parseMidiEvents(arrayBuffer);
+            const { events, duration } = parseMidiEvents(arrayBuffer);
+
+            const meta = extractAudioMetadata(arrayBuffer, {
+                title: fallbackTitle,
+                author: selectedTrack?.composer
+            });
 
             resetMt32State(romSet);
             parsedEventsRef.current = events;
@@ -583,7 +595,12 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 isPaused: startPaused,
                 currentTime: Math.floor(initialSeekSeconds),
                 duration,
-                metaInfo: { title, author: detectedMode }
+                metaInfo: {
+                    title: meta.title,
+                    author: meta.author,
+                    format: meta.format,
+                    bpm: meta.bpm
+                }
             }));
 
             if (!startPaused) {
@@ -599,12 +616,15 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         audioContext,
         playbackState.volume,
         fileUrl,
+        fallbackTitle,
+        selectedTrack,
         parseMidiEvents,
         resetMt32State,
         romSet,
         applySeekPosition,
         setPlaybackState,
-        startSchedulerTimer
+        startSchedulerTimer,
+        registerStereoTap
     ]);
 
     useEffect(() => {
@@ -634,6 +654,23 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
     const isThisActive = playbackState.activeEngine === 'mt32';
 
+    const displayTitle = isThisActive
+        ? playbackState.metaInfo.title
+        : fallbackTitle;
+
+    const displayAuthor = isThisActive
+        ? playbackState.metaInfo.author
+        : (selectedTrack?.composer || '');
+
+    const techParts: string[] = [];
+    if (isThisActive && playbackState.metaInfo.format) {
+        techParts.push(playbackState.metaInfo.format);
+    }
+    if (isThisActive && playbackState.metaInfo.bpm) {
+        techParts.push(`${playbackState.metaInfo.bpm} BPM`);
+    }
+    const displayInfo = techParts.join(' | ');
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -642,46 +679,80 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 <div className="dos-screen">
                     <div className="dos-row">
                         <span className="dos-label">ROMSET:</span>
-                        <span className="dos-value">
-                            <button
-                                className={`dos-btn ${romSet === 'mt32' ? 'text-green' : ''}`}
-                                onClick={() => void handleRomSetChange('mt32')}
-                                disabled={isLoadingRom}
-                            >
-                                [ MT-32 ]
-                            </button>
-                            <button
-                                className={`dos-btn ${romSet === 'cm32l' ? 'text-green' : ''}`}
-                                onClick={() => void handleRomSetChange('cm32l')}
-                                disabled={isLoadingRom}
-                                style={{ marginLeft: '8px' }}
-                            >
-                                [ CM-32L ]
-                            </button>
+                        <div className="winamp-romset-row">
+                            <div className="winamp-radio-group" role="radiogroup" aria-label="MT-32 ROM Set">
+                                <label
+                                    className={`winamp-toggle-btn winamp-radio-btn ${romSet === 'mt32' ? 'is-checked' : ''} ${isLoadingRom ? 'is-disabled' : ''}`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="mt32-romset"
+                                        className="dos-checkbox-input"
+                                        checked={romSet === 'mt32'}
+                                        disabled={isLoadingRom}
+                                        onChange={() => void handleRomSetChange('mt32')}
+                                    />
+                                    <span className="winamp-toggle-led" aria-hidden="true" />
+                                    <span className="winamp-toggle-text">MT-32</span>
+                                </label>
+
+                                <label
+                                    className={`winamp-toggle-btn winamp-radio-btn ${romSet === 'cm32l' ? 'is-checked' : ''} ${isLoadingRom ? 'is-disabled' : ''}`}
+                                >
+                                    <input
+                                        type="radio"
+                                        name="mt32-romset"
+                                        className="dos-checkbox-input"
+                                        checked={romSet === 'cm32l'}
+                                        disabled={isLoadingRom}
+                                        onChange={() => void handleRomSetChange('cm32l')}
+                                    />
+                                    <span className="winamp-toggle-led" aria-hidden="true" />
+                                    <span className="winamp-toggle-text">CM-32L</span>
+                                </label>
+                            </div>
+
+                            <div className="winamp-samplerate-box" title="Native Roland LA32 DAC Sample Rate: 32,000 Hz">
+                                <span className="winamp-lcd-digits">32</span>
+                                <span className="winamp-lcd-unit">kHz</span>
+                            </div>
+
+                            <StereoMonoIndicator />
+
                             {romInventory && romInventory.storedFiles.size > 0 && (
                                 <button
                                     type="button"
-                                    className="dos-rom-clear-btn"
+                                    className="winamp-clear-roms-btn"
                                     onClick={() => void handleClearRoms()}
                                     disabled={isLoadingRom}
                                     title="Remove cached MT-32 / CM-32L ROM files from browser IndexedDB"
                                 >
-                                    [ CLEAR ROMS ]
+                                    <span className="winamp-clear-roms-dot" aria-hidden="true" />
+                                    <span>CLEAR ROMS</span>
                                 </button>
                             )}
-                        </span>
+                        </div>
                     </div>
 
-                    <div className="dos-row">
-                        <span className="dos-label">TITLE:</span>
-                        <span className="dos-value text-green">
-                            {isThisActive ? playbackState.metaInfo.title : fallbackTitle}
-                        </span>
-                    </div>
+                    {displayTitle && (
+                        <div className="dos-row">
+                            <span className="dos-label">TITLE:</span>
+                            <span className="dos-value text-green">{displayTitle}</span>
+                        </div>
+                    )}
+
+                    {displayAuthor && (
+                        <div className="dos-row">
+                            <span className="dos-label">AUTHOR:</span>
+                            <span className="dos-value text-cyan">{displayAuthor}</span>
+                        </div>
+                    )}
 
                     <div className="dos-row">
                         <span className="dos-label">MODE:</span>
-                        <span className="dos-value text-yellow">{midiMode}</span>
+                        <span className="dos-value text-yellow">
+                            {midiMode}{displayInfo ? ` (${displayInfo})` : ''}
+                        </span>
                     </div>
 
                     <div className="dos-row">
@@ -723,34 +794,29 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
                 <div className="dos-player-footer">
                     <div className="dos-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <div>
-                            {!isThisActive || (!playbackState.isPlaying && !playbackState.isPaused) ? (
-                                <button
-                                    className="dos-btn"
-                                    onClick={() => void startPlayback(0, false)}
-                                    disabled={!isEngineReady || isLoadingRom}
-                                >
-                                    [ PLAY {romSet === 'cm32l' ? 'CM-32L' : 'MT-32'} ]
-                                </button>
-                            ) : null}
-
-                            {isThisActive && playbackState.isPlaying ? (
-                                <button className="dos-btn text-yellow" onClick={handlePause}>
-                                    [ PAUSE ]
-                                </button>
-                            ) : null}
-
-                            {isThisActive && playbackState.isPaused ? (
-                                <button className="dos-btn text-green" onClick={handleResume}>
-                                    [ RESUME ]
-                                </button>
-                            ) : null}
-
-                            <button className="dos-btn text-red" onClick={stopPlayback}>
-                                [ STOP ]
-                            </button>
-                        </div>
-
+                        <WinampTransportControls
+                            isPlaying={isThisActive && playbackState.isPlaying}
+                            isPaused={isThisActive && playbackState.isPaused}
+                            disabled={!isEngineReady || isLoadingRom}
+                            onPrevious={notifyPreviousTrack}
+                            onPlay={() => {
+                                if (isThisActive && playbackState.isPaused) {
+                                    handleResume();
+                                } else {
+                                    void startPlayback(0, false);
+                                }
+                            }}
+                            onPause={() => {
+                                if (isThisActive && playbackState.isPaused) {
+                                    handleResume();
+                                } else {
+                                    handlePause();
+                                }
+                            }}
+                            onStop={stopPlayback}
+                            onNext={notifyNextTrack}
+                        />
+                        
                         <DosPlaybackModes />
                     </div>
 

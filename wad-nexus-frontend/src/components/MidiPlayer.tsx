@@ -2,8 +2,11 @@ import React, { useEffect, useCallback } from 'react';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
+import { WinampTransportControls } from './WinampTransportControls';
+import { extractAudioMetadata } from '../services/metadataParser';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import type { ProfileType } from '../context/AudioPlayerContext';
+import { StereoMonoIndicator } from './StereoMonoIndicator';
 import './ChiptunePlayer.css';
 import './MidiPlayer.css';
 
@@ -29,11 +32,15 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
         playbackState,
         setPlaybackState,
         updateVolume,
+        selectedTrack,
         setForcedPlay,
         engineHandoff,
         setEngineHandoff,
         repeatMode,
-        playAllMode
+        playAllMode,
+        notifyPreviousTrack,
+        notifyNextTrack,
+        registerStereoTap
     } = useAudioPlayer();
 
     const [availableBanks, setAvailableBanks] = React.useState<{ id: number; name: string }[]>([]);
@@ -147,9 +154,15 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
             const arrayBuffer = await response.arrayBuffer();
             const info = await adlMidiInstance.loadMidi(arrayBuffer);
 
+            const meta = extractAudioMetadata(arrayBuffer, {
+                title: fallbackTitle,
+                author: selectedTrack?.composer
+            });
+
             await adlMidiInstance.setBank(selectedBankId);
             adlMidiInstance.setLoopEnabled(isSingleTrackLoop);
             adlMidiInstance.play();
+            registerStereoTap(adlMidiInstance.node ?? null);
 
             if (initialSeekSeconds > 0) {
                 adlMidiInstance.seek(initialSeekSeconds);
@@ -166,12 +179,28 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
                 isPaused: startPaused,
                 currentTime: Math.floor(initialSeekSeconds),
                 duration: info.duration * 1000,
-                metaInfo: { title: fallbackTitle, author: `ADLMIDI (${activeProfile.toUpperCase()})` }
+                metaInfo: {
+                    title: meta.title,
+                    author: meta.author,
+                    format: meta.format,
+                    bpm: meta.bpm
+                }
             }));
         } catch (error: unknown) {
             console.error('Error playing MIDI file:', error);
         }
-    }, [adlMidiInstance, isEngineReady, fileUrl, stopAllAudio, selectedBankId, isSingleTrackLoop, setPlaybackState, fallbackTitle, activeProfile]);
+    }, [
+        adlMidiInstance,
+        isEngineReady,
+        fileUrl,
+        stopAllAudio,
+        selectedBankId,
+        isSingleTrackLoop,
+        setPlaybackState,
+        fallbackTitle,
+        selectedTrack,
+        registerStereoTap
+    ]);
 
     const togglePause = useCallback(async () => {
         if (!adlMidiInstance || (!playbackState.isPlaying && !playbackState.isPaused)) return;
@@ -220,16 +249,42 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
 
     const isThisActive = playbackState.activeEngine === 'midi';
 
+    const displayTitle = isThisActive
+        ? playbackState.metaInfo.title
+        : fallbackTitle;
+
+    const displayAuthor = isThisActive
+        ? playbackState.metaInfo.author
+        : (selectedTrack?.composer || '');
+
+    const techParts: string[] = [];
+    if (isThisActive && playbackState.metaInfo.format) {
+        techParts.push(playbackState.metaInfo.format);
+    }
+    if (isThisActive && playbackState.metaInfo.bpm) {
+        techParts.push(`${playbackState.metaInfo.bpm} BPM`);
+    }
+    const displayInfo = techParts.join(' | ');
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
                 <div className="dos-header-title">libADLMIDI Native Player</div>
 
                 <div className="dos-screen midi-screen">
-                    <div className="dos-row">
-                        <span className="dos-label">TITLE:</span>
-                        <span className="dos-value text-green">{isThisActive ? playbackState.metaInfo.title : fallbackTitle}</span>
-                    </div>
+                    {displayTitle && (
+                        <div className="dos-row">
+                            <span className="dos-label">TITLE:</span>
+                            <span className="dos-value text-green">{displayTitle}</span>
+                        </div>
+                    )}
+
+                    {displayAuthor && (
+                        <div className="dos-row">
+                            <span className="dos-label">AUTHOR:</span>
+                            <span className="dos-value text-cyan">{displayAuthor}</span>
+                        </div>
+                    )}
 
                     <div className="dos-row">
                         <span className="dos-label">PROFILE:</span>
@@ -268,7 +323,10 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
 
                     <div className="dos-row">
                         <span className="dos-label">TIME:</span>
-                        <span className="dos-value text-yellow">{formatTime(isThisActive ? playbackState.currentTime : 0)} / {formatTime((isThisActive ? playbackState.duration : 0) / 1000)}</span>
+                        <span className="dos-value text-yellow">
+                            {formatTime(isThisActive ? playbackState.currentTime : 0)} / {formatTime((isThisActive ? playbackState.duration : 0) / 1000)}
+                            {displayInfo ? ` (${displayInfo})` : ''}
+                        </span>
                     </div>
 
                     <div className="dos-row">
@@ -294,25 +352,26 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
 
                 <div className="dos-player-footer">
                     <div className="dos-controls midi-controls-row">
-                        <div>
-                            {!isEngineReady ? (
-                                <button className="dos-btn midi-btn-disabled" disabled>
-                                    [ LOADING... ]
-                                </button>
-                            ) : (!isThisActive || (!playbackState.isPlaying && !playbackState.isPaused)) ? (
-                                <button className="dos-btn" onClick={() => void startPlayback(0, false)}>
-                                    [ PLAY ]
-                                </button>
-                            ) : null}
-                            <button className="dos-btn text-red" onClick={stopPlayback}>[ STOP ]</button>
-                            {isThisActive && !playbackState.isPaused && playbackState.isPlaying ? (
-                                <button className="dos-btn text-yellow" onClick={() => void togglePause()}>[ PAUSE ]</button>
-                            ) : isThisActive && playbackState.isPaused ? (
-                                <button className="dos-btn text-green" onClick={() => void togglePause()}>[ RESUME ]</button>
-                            ) : null}
+                        <WinampTransportControls
+                            isPlaying={isThisActive && playbackState.isPlaying}
+                            isPaused={isThisActive && playbackState.isPaused}
+                            disabled={!isEngineReady}
+                            onPrevious={notifyPreviousTrack}
+                            onPlay={() => {
+                                if (isThisActive && playbackState.isPaused) {
+                                    void togglePause();
+                                } else {
+                                    void startPlayback(0, false);
+                                }
+                            }}
+                            onPause={() => void togglePause()}
+                            onStop={stopPlayback}
+                            onNext={notifyNextTrack}
+                        />
+                        <div className="winamp-modes-column">
+                            <StereoMonoIndicator variant="plain" />
+                            <DosPlaybackModes />
                         </div>
-
-                        <DosPlaybackModes />
                     </div>
 
                     <DosVolumeBar
