@@ -25,6 +25,6 @@
 .MarineHeadSprite {
     width: 75%;
     height: 75%;
-    object-fit: contain;
-    image-rendering: crisp-edges;
+    display: block;
+    image-rendering: pixelated;
 }

@@ -81,10 +81,10 @@
     text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
-.winamp-toggle-btn:focus-within {
+/* .winamp-toggle-btn:focus-within {
     outline: 1px dashed #ffff00;
     outline-offset: 2px;
-}
+} */
 
 /* ==========================================================================
    REPEAT & ALL Compact Buttons (75% of 30px transport button height = 22px)
