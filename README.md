@@ -9,14 +9,15 @@
 ## Key Features
 
 ### Multi-Engine WebAssembly Audio Player (`wad-nexus-frontend`)
-* **Four Real-Time Hardware Emulators:**
+* **Five Real-Time Hardware Emulators:**
   * **Roland SC-55 (`Nuked-SC55` WASM):** Cycle-accurate GS MIDI synthesis supporting both original **SC-55 v1.21 (MK1 @ 32,000 Hz)** and **SC-55mkII (MK2 @ 33,075 Hz)** ROM sets, complete with an interactive `741×268` front-panel LCD display, working hardware panel buttons, and sample-accurate zero-gap looping.
   * **Roland MT-32 (`Munt` WASM):** Classic Linear Arithmetic (LA) synthesis for late-1980s and early-1990s DOS games, featuring an emulated 20-character LCD screen.
+  * **Creative Sound Blaster AWE32 (`AWE32Emu` / `86Box` EMU8000 WASM):** Register-accurate 32-voice EMU8000 wavetable synthesis running at native `44,100 Hz` inside an `AudioWorklet`. Supports both Windows 95 (`SBAWE.VXD`) and DOS Miles (`SBAWE32.MDI`) driver families, the 1 MB Wave ROM (`awe32.raw`), and up to 28 MB of onboard DRAM for custom `.SF2` / `.SBK` SoundFont banks, complete with hardware DSP **Reverb** (8 presets), **Chorus** (8 presets), and **2-band Bass/Treble Equalizer** controls.
   * **OPL3 FM Synthesis (`libADLMIDI` WASM):** Switchable OPL3 emulator cores (**Nuked OPL3**, **DOSBox OPL3**, **Light**, **Full**) with embedded FM instrument banks (including Bobby Prince's *DMX Doom* bank) and seamless single-track looping.
   * **AdLib / Chiptune (`webAdPlug` WASM / WoodyOPL):** Plays `.vgm`, `.vgz`, `.dro`, `.d00`, and other classic AdLib/OPL formats, with native loop support specifically tailored for `.vgm` / `.vgz` tracks.
-* **Seamless MIDI Engine Handoff:** Switch live between **libADLMIDI (OPL3)**, **Roland MT-32**, and **Roland SC-55** mid-track while preserving playback position and play/pause state.
+* **Seamless MIDI Engine Handoff:** Switch live between **libADLMIDI (OPL3)**, **Roland MT-32**, **Roland SC-55**, and **Sound Blaster AWE32** mid-track while preserving playback position and play/pause state.
 * **4-State DOS Playback Matrix:** Granular `[ ] REPEAT` and `[ ] ALL` controls supporting single-track looping, continuous playlist playback, and stop-at-end behavior.
-* **Client-Side ROM Storage (`IndexedDB`):** Drag-and-drop ROM loaders (`MT32RomDropzone` and `SC55RomDropzone`) validate and cache user-supplied Roland ROM binaries locally in the browser.
+* **Client-Side ROM & SoundFont Storage (`IndexedDB`):** Drag-and-drop loaders (`MT32RomDropzone`, `SC55RomDropzone`, and `Awe32RomDropzone`) with recursive `.ZIP` extraction validate and cache user-supplied Roland ROMs, AWE32 Wave ROMs, and `.SF2` / `.SBK` / `.MDI` SoundFont banks locally in the browser.
 * **Curated *Doom* Playlists & Interactive Sprites:** Built-in playlists for *Doom*, *Doom II*, and *Final Doom*, accompanied by an interactive *Arch-vile* bestiary component with original sound effects and *Doom Marine* HUD status sprites.
 
 ### Community & Archive API (`wad-nexus-backend`)
@@ -30,39 +31,13 @@
 
 ## Supported Audio Engines & Formats
 
-| Engine | Backend Core | Synthesis Type | Supported Formats | ROM Requirement |
+| Engine | Backend Core | Synthesis Type | Supported Formats | ROM / Bank Requirement |
 | :--- | :--- | :--- | :--- | :--- |
 | **Roland SC-55** | `Nuked-SC55` (WASM) | GS Wavetable / PCM | `.mid`, `.midi` | User-supplied SC-55 MK1 or MK2 ROMs (`IndexedDB`) |
 | **Roland MT-32** | `Munt` (WASM) | LA (Linear Arithmetic) | `.mid`, `.midi` | User-supplied `MT32_CONTROL` & `MT32_PCM` ROMs (`IndexedDB`) |
+| **Sound Blaster AWE32** | `AWE32Emu` / `86Box` EMU8000 (WASM) | EMU8000 Wavetable / SoundFont | `.mid`, `.midi` | User-supplied `awe32.raw` (1 MB) + `.SBK` / `.SF2` / `.MDI` bank (`IndexedDB`) |
 | **libADLMIDI** | `libADLMIDI` (WASM) | Yamaha YMF262 (OPL3 FM) | `.mid`, `.midi` | None (embedded FM banks included) |
 | **webAdPlug** | `AdPlug` / `WoodyOPL` (WASM) | OPL2 / OPL3 Hardware Emulation | `.vgm`, `.vgz`, `.dro`, `.d00` | None |
-
----
-
-## Repository Structure
-
-```text
-WadNexus/
-├── wad-nexus-frontend/          # React + TypeScript + Vite SPA & WASM audio engines
-│   ├── public/
-│   │   ├── adplug/              # webAdPlug WASM binary & ScriptProcessor glue
-│   │   ├── mt32/                # Munt MT-32 WASM emulator
-│   │   ├── sc55/                # Nuked-SC55 WASM emulator
-│   │   └── sprites/             # Doom Arch-vile & Marine HUD sprites/sounds
-│   └── src/
-│       ├── Bestiary/            # Interactive Arch-vile AI & sound logic
-│       ├── components/          # DOS-styled players, LCDs, ROM dropzones, controls
-│       ├── context/             # Global playback state & engine synchronization
-│       ├── data/                # Curated Doom / Doom II / Final Doom playlists
-│       └── services/            # SC-55/MT-32 sequencers, IndexedDB ROM storage
-└── wad-nexus-backend/           # Java 17 + Spring Boot 3.2.5 REST API
-    └── src/main/java/com/wadnexus/
-        ├── article/             # Articles & comments controllers, services, DTOs
-        ├── chat/                # Chat message persistence model
-        ├── config/              # Web / CORS configuration
-        ├── file/                # Multipart retro file upload & catalog API
-        └── user/                # User registration & profile models
-```
 
 ---
 

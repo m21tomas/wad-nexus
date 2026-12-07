@@ -49,6 +49,12 @@
     border-color: #ff00ff;
 }
 
+.retro-synth-btn.is-awe32 {
+    background: #38bdf8;
+    color: #fff;
+    border-color: #ffff00;
+}
+
 .retro-catalog-panel {
     border: 3px double #aaaaaa;
     padding: 15px;

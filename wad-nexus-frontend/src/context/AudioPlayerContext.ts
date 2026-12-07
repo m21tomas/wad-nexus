@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 import type { AdlMidi } from '../types/adlmidi';
 
-export type EngineType = 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55' | null;
+export type EngineType = 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55' | 'awe32' | null;
 export type ProfileType = 'nuked' | 'dosbox' | 'light' | 'full';
 
 export interface MetaInfo {
@@ -44,7 +44,7 @@ export interface AudioPlayerContextType {
     playbackState: PlaybackState;
     initAdlMidiEngine: (profile?: ProfileType) => Promise<AdlMidi | null>;
     registerJuergenPlayer: (instance: unknown) => void;
-    stopAllAudio: (source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55') => void;
+    stopAllAudio: (source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55' | 'awe32') => void;
     setPlaybackState: React.Dispatch<React.SetStateAction<PlaybackState>>;
     updateVolume: (newVolume: number) => void;
     selectedTrack: Track;

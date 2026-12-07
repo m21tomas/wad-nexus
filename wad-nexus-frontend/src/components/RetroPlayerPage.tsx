@@ -8,9 +8,11 @@ import ChiptunePlayer from './ChiptunePlayer';
 import { MidiPlayer } from './MidiPlayer';
 import { Mt32Player } from './Mt32Player';
 import { SC55Player } from './SC-55Player';
+import { Awe32Player } from './Awe32Player';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import { mt32Synth } from '../services/MT32Synth';
 import { sc55Synth } from '../services/SC55Synth';
+import { awe32Synth } from '../services/Awe32Synth';
 import {
   MUSIC_COLLECTIONS,
   FORMAT_LABELS,
@@ -20,6 +22,8 @@ import {
 import './RetroPlayerPage.css';
 
 const FORMAT_ORDER: MusicFormat[] = ['featured', 'midi', 'vgm', 'dro'];
+
+type MidiSynthEngineOption = 'opl3' | 'mt32' | 'sc55' | 'awe32';
 
 export default function RetroPlayerPage() {
   const {
@@ -39,8 +43,8 @@ export default function RetroPlayerPage() {
     registerOnNextTrack
   } = useAudioPlayer();
 
-  // MIDI synth engine selection: 'opl3', 'mt32', or 'sc55'
-  const [midiEngine, setMidiEngine] = useState<'opl3' | 'mt32' | 'sc55'>('opl3');
+  // MIDI synth engine selection: 'opl3', 'mt32', 'sc55', or 'awe32'
+  const [midiEngine, setMidiEngine] = useState<MidiSynthEngineOption>('opl3');
 
   // Breadcrumb / catalog navigation state
   const [activeFormat, setActiveFormat] = useState<MusicFormat>('midi');
@@ -92,11 +96,15 @@ export default function RetroPlayerPage() {
    * captures exact playback position from the active engine, cleanly halts it,
    * resets global playback state to safe defaults, and schedules handoff for the target engine.
    */
-  const handleSelectMidiEngine = async (targetEngine: 'opl3' | 'mt32' | 'sc55') => {
+  const handleSelectMidiEngine = async (targetEngine: MidiSynthEngineOption) => {
     if (targetEngine === midiEngine) return;
 
     const activeEng = playbackState.activeEngine;
-    const isMidiActive = activeEng === 'midi' || activeEng === 'mt32' || activeEng === 'sc55';
+    const isMidiActive =
+      activeEng === 'midi' ||
+      activeEng === 'mt32' ||
+      activeEng === 'sc55' ||
+      activeEng === 'awe32';
     const wasPlaying = isMidiActive && playbackState.isPlaying;
     const wasPaused = isMidiActive && playbackState.isPaused;
 
@@ -104,6 +112,8 @@ export default function RetroPlayerPage() {
     if (wasPlaying || wasPaused) {
       if (activeEng === 'sc55') {
         exactSeconds = sc55Synth.getCurrentTimeSeconds();
+      } else if (activeEng === 'awe32') {
+        exactSeconds = awe32Synth.getCurrentTimeSeconds();
       } else if (activeEng === 'mt32') {
         exactSeconds = mt32Synth.getCurrentTimeSeconds();
       } else if (activeEng === 'midi' && adlMidiInstance) {
@@ -241,6 +251,14 @@ export default function RetroPlayerPage() {
           >
             [ Roland SC-55 (WASM) ]
           </button>
+
+          <button
+            type="button"
+            onClick={() => void handleSelectMidiEngine('awe32')}
+            className={`retro-synth-btn ${midiEngine === 'awe32' ? 'is-awe32' : ''}`}
+          >
+            [ SB AWE32 (WASM) ]
+          </button>
         </div>
       )}
 
@@ -255,6 +273,12 @@ export default function RetroPlayerPage() {
             />
           ) : midiEngine === 'sc55' ? (
             <SC55Player
+              fileUrl={selectedTrack.url}
+              fallbackTitle={selectedTrack.title}
+              forcedPlay={forcedPlay}
+            />
+          ) : midiEngine === 'awe32' ? (
+            <Awe32Player
               fileUrl={selectedTrack.url}
               fallbackTitle={selectedTrack.title}
               forcedPlay={forcedPlay}

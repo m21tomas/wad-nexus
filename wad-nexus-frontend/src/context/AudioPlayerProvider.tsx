@@ -6,6 +6,7 @@ import { AudioPlayerContext } from './AudioPlayerContext';
 import type { ProfileType, PlaybackState, Track, EngineSwitchHandoff } from './AudioPlayerContext';
 import { mt32Synth } from '../services/MT32Synth';
 import { sc55Synth } from '../services/SC55Synth';
+import { awe32Synth } from '../services/Awe32Synth';
 
 type JuergenPlayerInstance = {
     getPlaybackPosition?: () => number;
@@ -279,7 +280,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return audioCtxRef.current;
     }, []);
 
-    const stopAllAudio = useCallback((source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55') => {
+    const stopAllAudio = useCallback((source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55' | 'awe32') => {
         if (source !== 'midi' && adlMidiRef.current) {
             try {
                 adlMidiRef.current.stop();
@@ -306,6 +307,15 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 sc55Synth.clearSequence();
             } catch (e) {
                 console.warn('Error stopping SC-55:', e);
+            }
+        }
+
+        if (source !== 'awe32') {
+            try {
+                awe32Synth.stopAudio();
+                awe32Synth.clearSequence();
+            } catch (e) {
+                console.warn('Error stopping AWE32:', e);
             }
         }
 
@@ -439,6 +449,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
 
         sc55Synth.setVolume(clamped);
+        awe32Synth.setVolume(clamped);
 
         applyJuergenGain(juergenRef.current, clamped);
     }, []);

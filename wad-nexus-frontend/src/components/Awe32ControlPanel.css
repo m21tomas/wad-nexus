@@ -1,0 +1,339 @@
+/* src/components/Awe32ControlPanel.css */
+.awe32-hardware-panel {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 10px 0;
+    display: grid;
+    grid-template-columns: 1.15fr 1.65fr 1.4fr;
+    align-items: stretch;
+    background: linear-gradient(180deg, #3c4149 0%, #2d3138 55%, #23262c 100%);
+    border: 2px solid #4e545e;
+    border-bottom-color: #191b20;
+    border-right-color: #191b20;
+    border-radius: 5px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 4px 12px rgba(0, 0, 0, 0.7);
+    user-select: none;
+    overflow: hidden;
+}
+
+.awe32-silk-label {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #cfd4dc;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+/* ================= LEFT: EMU8000 CHIP & MEMORY TELEMETRY ================= */
+.awe32-panel-chip-info {
+    padding: 9px 10px;
+    border-right: 1px solid #1f2227;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    background: linear-gradient(180deg, #272b31 0%, #1e2126 100%);
+}
+
+.awe32-chip-badge-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.awe32-chip-badge {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 10px;
+    font-weight: bold;
+    color: #38bdf8;
+    background: #101419;
+    border: 1px solid #2b3544;
+    padding: 2px 6px;
+    border-radius: 3px;
+    letter-spacing: 0.04em;
+}
+
+.awe32-driver-pill {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 9px;
+    font-weight: bold;
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    padding: 1px 5px;
+    border-radius: 3px;
+}
+
+.awe32-telemetry-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: #13161a;
+    border: 1px solid #2a2e36;
+    border-radius: 3px;
+    padding: 6px 8px;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.8);
+}
+
+.awe32-telemetry-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 11px;
+}
+
+.awe32-telemetry-key {
+    color: #8b949e;
+}
+
+.awe32-telemetry-val {
+    color: #4ade80;
+    font-weight: bold;
+}
+
+.awe32-telemetry-val.is-amber {
+    color: #fbbf24;
+}
+
+/* ================= CENTER: EMU8000 DSP REVERB & CHORUS MATRIX ================= */
+.awe32-panel-dsp {
+    padding: 9px 10px;
+    border-right: 1px solid #1f2227;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.awe32-dsp-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.awe32-dsp-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.awe32-dsp-readout {
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 11px;
+    font-weight: bold;
+    color: #facc15;
+    background: #111317;
+    border: 1px solid #2b303a;
+    padding: 1px 6px;
+    border-radius: 3px;
+    min-width: 118px;
+    text-align: center;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.awe32-dsp-selector-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.awe32-dsp-step-well {
+    display: flex;
+    height: 22px;
+    background: #14161a;
+    padding: 2px;
+    border-radius: 4px;
+    box-shadow:
+        inset 0 2px 3px rgba(0, 0, 0, 0.95),
+        0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.awe32-dsp-step-btn {
+    width: 24px;
+    border: none;
+    cursor: pointer;
+    color: #e6e9ef;
+    font-size: 9px;
+    background: linear-gradient(180deg, #434750 0%, #25282e 55%, #181a1e 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.awe32-dsp-step-btn:first-child {
+    border-radius: 3px 1px 1px 3px;
+}
+
+.awe32-dsp-step-btn:last-child {
+    border-radius: 1px 3px 3px 1px;
+}
+
+.awe32-dsp-step-btn:active:not(:disabled) {
+    transform: translateY(1px);
+    background: #1b1d22;
+}
+
+.awe32-dsp-step-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.awe32-dsp-step-divider {
+    width: 2px;
+    background: #0d0e11;
+}
+
+.awe32-dsp-select {
+    flex: 1;
+    height: 22px;
+    background: #13161b;
+    color: #e2e8f0;
+    border: 1px solid #383e48;
+    border-radius: 3px;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 0 6px;
+    cursor: pointer;
+    outline: none;
+}
+
+.awe32-dsp-select:focus {
+    border-color: #38bdf8;
+}
+
+/* ================= RIGHT: SOUNDFONT BANK SELECTOR & 2-BAND EQ ================= */
+.awe32-panel-bank-eq {
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.awe32-bank-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+}
+
+.awe32-add-bank-btn {
+    background: #1b2430;
+    border: 1px solid #3b82f6;
+    color: #93c5fd;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 1px 6px;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.awe32-add-bank-btn:hover:not(:disabled) {
+    background: #2563eb;
+    color: #ffffff;
+}
+
+.awe32-add-bank-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.awe32-bank-select {
+    width: 100%;
+    height: 24px;
+    background: #12151a;
+    color: #4ade80;
+    border: 1px solid #353b45;
+    border-radius: 3px;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 0 6px;
+    cursor: pointer;
+    outline: none;
+}
+
+.awe32-bank-error {
+    margin-top: 6px;
+    padding: 4px 6px;
+    font-size: 0.68rem;
+    line-height: 1.3;
+    color: #ff5252;
+    background: rgba(255, 68, 68, 0.08);
+    border: 1px solid rgba(255, 82, 82, 0.35);
+    border-radius: 2px;
+    word-break: break-word;
+}
+
+.awe32-eq-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 2px;
+}
+
+.awe32-eq-toggle-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #16191e;
+    border: 1px solid #353a44;
+    border-radius: 4px;
+    padding: 4px 8px;
+    cursor: pointer;
+    color: #cfd4dc;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 11px;
+    font-weight: bold;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.awe32-eq-toggle-btn.is-active {
+    border-color: #22c55e;
+    color: #4ade80;
+}
+
+.awe32-eq-led {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #272b30;
+}
+
+.awe32-eq-toggle-btn.is-active .awe32-eq-led {
+    background: #22c55e;
+    box-shadow: 0 0 6px #22c55e;
+}
+
+.awe32-volume-mini {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 10px;
+    color: #9ca3af;
+}
+
+@media (max-width: 760px) {
+    .awe32-hardware-panel {
+        grid-template-columns: 1fr;
+    }
+
+    .awe32-panel-chip-info,
+    .awe32-panel-dsp {
+        border-right: none;
+        border-bottom: 1px solid #1f2227;
+    }
+}
