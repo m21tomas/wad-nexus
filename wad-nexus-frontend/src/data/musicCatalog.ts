@@ -8,14 +8,25 @@ import { MIDI_ULTIMATE_DOOM, VGM_ULTIMATE_DOOM } from './playlists/doom1Playlist
 import { MIDI_DOOM_2, VGM_DOOM_2, DRO_DOOM_2 } from './playlists/doom2Playlists';
 import { MIDI_TNT, VGM_TNT, MIDI_PLUTONIA } from './playlists/finalDoomPlaylists';
 import { FEATURED_RETRO_PLAYLIST } from './playlists/featuredPlaylists';
+import type { RiffRmidInfo } from '../services/metadataParser';
 
-export type MusicFormat = 'featured' | 'midi' | 'vgm' | 'dro';
+export type MusicFormat = 'new_added' | 'featured' | 'midi' | 'vgm' | 'dro';
 
 export interface CatalogTrack extends Track {
   /** Primary WAD lump ID and duplicate lump aliases (e.g., "D_RUNNIN, D_RUNNI2") */
   lumps?: string;
   /** In-game map slots or screen contexts where this track plays (e.g., "MAP01, MAP15") */
   maps?: string;
+  /** Original uploaded filename (used for blob URL format detection) */
+  fileName?: string;
+  /** Explicit flag distinguishing standard MIDI files from AdPlug formats */
+  isMidi?: boolean;
+  /** Extracted RIFF RMID (.rmi) container metadata fields */
+  riffInfo?: RiffRmidInfo;
+  /** Extracted SMF Copyright meta-events (0xFF 0x02) */
+  copyrights?: string[];
+  /** Extracted SMF Text meta-events (0xFF 0x01) */
+  comments?: string[];
 }
 
 export interface PlaylistCollection {
@@ -28,6 +39,7 @@ export interface PlaylistCollection {
 }
 
 export const FORMAT_LABELS: Record<MusicFormat, string> = {
+  new_added: 'NEW ADDED',
   featured: 'FEATURED MIX',
   midi: 'MIDI (.MID)',
   vgm: 'VGM (OPL3)',

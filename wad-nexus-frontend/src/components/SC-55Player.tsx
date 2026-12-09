@@ -13,9 +13,11 @@ import { SC55RomDropzone } from './SC55RomDropzone';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
-import { extractAudioMetadata } from '../services/metadataParser';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
 import { WinampTransportControls } from './WinampTransportControls';
 import { StereoMonoIndicator } from './StereoMonoIndicator';
+import { RiffMetadataRows } from './RiffMetadataRows';
+import type { CatalogTrack } from '../data/musicCatalog';
 import './ChiptunePlayer.css';
 import './SC-55Player.css';
 
@@ -67,6 +69,8 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
     const isMountedRef = useRef<boolean>(true);
 
     const isSingleTrackLoop = repeatMode && !playAllMode;
+
+    const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
     // Synchronize zero-gap single-track loop mode with SC-55 WASM audio renderer
     useEffect(() => {
@@ -294,6 +298,8 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                 author: selectedTrack?.composer
             });
 
+            setLoadedMeta({ url: fileUrl, meta });
+
             if (initialSeekSeconds > 0) {
                 sc55Synth.seek(initialSeekSeconds);
             }
@@ -389,6 +395,17 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
     }
     const displayInfo = techParts.join(' | ');
 
+    const trackMeta = loadedMeta?.url === fileUrl ? loadedMeta.meta : null;
+    const catalogTrack = selectedTrack as CatalogTrack | undefined;
+    const activeCopyrights =
+        isThisActive && trackMeta?.copyrights?.length
+            ? trackMeta.copyrights
+            : catalogTrack?.copyrights;
+    const activeComments =
+        isThisActive && trackMeta?.comments?.length
+            ? trackMeta.comments
+            : catalogTrack?.comments;
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -441,7 +458,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                             </div>
 
                             <StereoMonoIndicator />
-                            
+
                             {romInventory && romInventory.storedFiles.size > 0 && (
                                 <button
                                     type="button"
@@ -470,6 +487,14 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                             <span className="dos-value text-cyan">{displayAuthor}</span>
                         </div>
                     )}
+
+                    <RiffMetadataRows
+                        riffInfo={catalogTrack?.riffInfo}
+                        copyrights={activeCopyrights}
+                        comments={activeComments}
+                        displayTitle={displayTitle}
+                        displayAuthor={displayAuthor}
+                    />
 
                     <div className="dos-row">
                         <span className="dos-label">MODE:</span>

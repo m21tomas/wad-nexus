@@ -13,9 +13,11 @@ import { Awe32ControlPanel } from './Awe32ControlPanel';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
-import { extractAudioMetadata } from '../services/metadataParser';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
 import { WinampTransportControls } from './WinampTransportControls';
 import { StereoMonoIndicator } from './StereoMonoIndicator';
+import { RiffMetadataRows } from './RiffMetadataRows';
+import type { CatalogTrack } from '../data/musicCatalog';
 import './ChiptunePlayer.css';
 import './SC-55Player.css';
 
@@ -78,6 +80,8 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     const uiTimerRef = useRef<number | null>(null);
     const lastDisplayedSecondRef = useRef<number>(-1);
     const isMountedRef = useRef<boolean>(true);
+
+    const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
     const isSingleTrackLoop = repeatMode && !playAllMode;
     const trackComposer = selectedTrack?.composer;
@@ -200,6 +204,8 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                 title: fallbackTitle,
                 author: trackComposer
             });
+
+            setLoadedMeta({ url: fileUrl, meta });
 
             if (initialSeekSeconds > 0) {
                 awe32Synth.seek(initialSeekSeconds);
@@ -470,6 +476,17 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     const hasStoredFiles = Boolean(inventory && (inventory.hasRom || inventory.banks.length > 0));
     const activeBank = inventory?.banks.find(b => b.id === inventory.activeBankId) ?? inventory?.banks[0];
 
+    const trackMeta = loadedMeta?.url === fileUrl ? loadedMeta.meta : null;
+    const catalogTrack = selectedTrack as CatalogTrack | undefined;
+    const activeCopyrights =
+        isThisActive && trackMeta?.copyrights?.length
+            ? trackMeta.copyrights
+            : catalogTrack?.copyrights;
+    const activeComments =
+        isThisActive && trackMeta?.comments?.length
+            ? trackMeta.comments
+            : catalogTrack?.comments;
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -517,6 +534,14 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                             <span className="dos-value text-cyan">{displayAuthor}</span>
                         </div>
                     )}
+
+                    <RiffMetadataRows
+                        riffInfo={catalogTrack?.riffInfo}
+                        copyrights={activeCopyrights}
+                        comments={activeComments}
+                        displayTitle={displayTitle}
+                        displayAuthor={displayAuthor}
+                    />
 
                     <div className="dos-row">
                         <span className="dos-label">MODE:</span>

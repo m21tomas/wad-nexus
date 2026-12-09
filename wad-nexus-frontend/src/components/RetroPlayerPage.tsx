@@ -3,25 +3,24 @@
  * @brief Retro music player page with seamless multi-engine MIDI switching and breadcrumb-driven catalog browser.
  */
 
-import { useState, useRef, useMemo, useEffect, useCallback } from 'react';
+import { useState, useRef, useMemo, useEffect, useCallback, type ChangeEvent } from 'react';
 import ChiptunePlayer from './ChiptunePlayer';
 import { MidiPlayer } from './MidiPlayer';
 import { Mt32Player } from './Mt32Player';
 import { SC55Player } from './SC-55Player';
 import { Awe32Player } from './Awe32Player';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import { useUserMusic } from '../hooks/useUserMusic';
+import { ACCEPTED_USER_MUSIC_EXTENSIONS } from '../context/UserMusicContext';
 import { mt32Synth } from '../services/MT32Synth';
 import { sc55Synth } from '../services/SC55Synth';
 import { awe32Synth } from '../services/Awe32Synth';
 import {
-  MUSIC_COLLECTIONS,
   FORMAT_LABELS,
   type MusicFormat,
   type CatalogTrack
 } from '../data/musicCatalog';
 import './RetroPlayerPage.css';
-
-const FORMAT_ORDER: MusicFormat[] = ['featured', 'midi', 'vgm', 'dro'];
 
 type MidiSynthEngineOption = 'opl3' | 'mt32' | 'sc55' | 'awe32';
 
@@ -43,34 +42,55 @@ export default function RetroPlayerPage() {
     registerOnNextTrack
   } = useAudioPlayer();
 
+  const {
+    allCollections,
+    visibleFormats,
+    activeFormat,
+    setActiveFormat,
+    activeCollectionId,
+    setActiveCollectionId,
+    addCustomFiles
+  } = useUserMusic();
+
   // MIDI synth engine selection: 'opl3', 'mt32', 'sc55', or 'awe32'
   const [midiEngine, setMidiEngine] = useState<MidiSynthEngineOption>('opl3');
 
-  // Breadcrumb / catalog navigation state
-  const [activeFormat, setActiveFormat] = useState<MusicFormat>('midi');
-  const [activeCollectionId, setActiveCollectionId] = useState<string>('midi_doom2');
-
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const collectionsInFormat = useMemo(
-    () => MUSIC_COLLECTIONS.filter((c) => c.format === activeFormat),
-    [activeFormat]
+    () => allCollections.filter((c) => c.format === activeFormat),
+    [allCollections, activeFormat]
   );
 
   const activeCollection = useMemo(
     () =>
       collectionsInFormat.find((c) => c.id === activeCollectionId) ??
       collectionsInFormat[0] ??
-      MUSIC_COLLECTIONS[0],
-    [collectionsInFormat, activeCollectionId]
+      allCollections[0],
+    [collectionsInFormat, activeCollectionId, allCollections]
   );
 
   const handleFormatSelect = (format: MusicFormat) => {
     setActiveFormat(format);
-    const firstInFormat = MUSIC_COLLECTIONS.find((c) => c.format === format);
+    const firstInFormat = allCollections.find((c) => c.format === format);
     if (firstInFormat) {
       setActiveCollectionId(firstInFormat.id);
     }
+  };
+
+  const handleAddTrackButtonClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFilesSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const files = Array.from(fileList);
+    e.target.value = '';
+
+    await addCustomFiles(files);
   };
 
   const handleTrackClick = (track: CatalogTrack) => {
@@ -91,11 +111,6 @@ export default function RetroPlayerPage() {
     setForcedPlay(true);
   };
 
-  /**
-   * Switches between MIDI synthesizer engines seamlessly:
-   * captures exact playback position from the active engine, cleanly halts it,
-   * resets global playback state to safe defaults, and schedules handoff for the target engine.
-   */
   const handleSelectMidiEngine = async (targetEngine: MidiSynthEngineOption) => {
     if (targetEngine === midiEngine) return;
 
@@ -126,7 +141,6 @@ export default function RetroPlayerPage() {
       }
     }
 
-    // Immediately silence all engines and reset UI state so target engine starts from clean baseline
     stopAllAudio();
     setForcedPlay(false);
     setPlaybackState(prev => ({
@@ -154,10 +168,10 @@ export default function RetroPlayerPage() {
       return activeCollection.tracks;
     }
     return (
-      MUSIC_COLLECTIONS.find((c) => c.tracks.some((t) => t.id === selectedTrack.id))?.tracks ??
+      allCollections.find((c) => c.tracks.some((t) => t.id === selectedTrack.id))?.tracks ??
       activeCollection.tracks
     );
-  }, [activeCollection, selectedTrack.id]);
+  }, [activeCollection, allCollections, selectedTrack.id]);
 
   const handleTrackEnded = useCallback(() => {
     if (!playAllMode) return;
@@ -217,9 +231,11 @@ export default function RetroPlayerPage() {
     handleNextTrack
   ]);
 
+  const activeCatalogTrack = selectedTrack as CatalogTrack | undefined;
   const isMidiFile =
-    selectedTrack?.url.toLowerCase().endsWith('.mid') ||
-    selectedTrack?.url.toLowerCase().endsWith('.midi');
+    activeCatalogTrack?.isMidi ??
+    (selectedTrack?.url.toLowerCase().endsWith('.mid') ||
+      selectedTrack?.url.toLowerCase().endsWith('.midi'));
 
   return (
     <div className="retro-page-container">
@@ -327,10 +343,10 @@ export default function RetroPlayerPage() {
           <span className="retro-breadcrumb-meta">{activeCollection.subtitle}</span>
         </div>
 
-        {/* Level 1: Format tabs */}
+        {/* Level 1: Format tabs + right-aligned "+ Add Track" button */}
         <div className="retro-selector-row">
           <span className="retro-selector-label">FORMAT:</span>
-          {FORMAT_ORDER.map((fmt) => (
+          {visibleFormats.map((fmt) => (
             <button
               key={fmt}
               type="button"
@@ -340,6 +356,24 @@ export default function RetroPlayerPage() {
               [ {FORMAT_LABELS[fmt]} ]
             </button>
           ))}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_USER_MUSIC_EXTENSIONS}
+            onChange={(e) => void handleFilesSelected(e)}
+            style={{ display: 'none' }}
+          />
+
+          <button
+            type="button"
+            onClick={handleAddTrackButtonClick}
+            className="retro-add-track-btn"
+            title="Load local MIDI or AdPlug music files for this session"
+          >
+            + Add Track
+          </button>
         </div>
 
         {/* Level 2: Game / WAD selector within the chosen format */}

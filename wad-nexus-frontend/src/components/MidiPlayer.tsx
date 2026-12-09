@@ -1,12 +1,14 @@
-import React, { useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
 import { WinampTransportControls } from './WinampTransportControls';
-import { extractAudioMetadata } from '../services/metadataParser';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import type { ProfileType } from '../context/AudioPlayerContext';
 import { StereoMonoIndicator } from './StereoMonoIndicator';
+import { RiffMetadataRows } from './RiffMetadataRows';
+import type { CatalogTrack } from '../data/musicCatalog';
 import './ChiptunePlayer.css';
 import './MidiPlayer.css';
 
@@ -44,6 +46,8 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
     } = useAudioPlayer();
 
     const [availableBanks, setAvailableBanks] = React.useState<{ id: number; name: string }[]>([]);
+
+    const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
     const isSingleTrackLoop = repeatMode && !playAllMode;
 
@@ -159,6 +163,8 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
                 author: selectedTrack?.composer
             });
 
+            setLoadedMeta({ url: fileUrl, meta });
+
             await adlMidiInstance.setBank(selectedBankId);
             adlMidiInstance.setLoopEnabled(isSingleTrackLoop);
             adlMidiInstance.play();
@@ -223,11 +229,15 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
 
     // Handle seamless engine handoff from another MIDI synthesizer
     useEffect(() => {
-        if (engineHandoff && isEngineReady) {
+        if (!engineHandoff || !isEngineReady) return;
+
+        const timer = window.setTimeout(() => {
             const { seekSeconds, autoPlay } = engineHandoff;
             setEngineHandoff(null);
             void startPlayback(seekSeconds, !autoPlay);
-        }
+        }, 0);
+
+        return () => clearTimeout(timer);
     }, [engineHandoff, isEngineReady, setEngineHandoff, startPlayback]);
 
     // Handle double-click track launch
@@ -266,6 +276,17 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
     }
     const displayInfo = techParts.join(' | ');
 
+    const trackMeta = loadedMeta?.url === fileUrl ? loadedMeta.meta : null;
+    const catalogTrack = selectedTrack as CatalogTrack | undefined;
+    const activeCopyrights =
+        isThisActive && trackMeta?.copyrights?.length
+            ? trackMeta.copyrights
+            : catalogTrack?.copyrights;
+    const activeComments =
+        isThisActive && trackMeta?.comments?.length
+            ? trackMeta.comments
+            : catalogTrack?.comments;
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -285,6 +306,14 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
                             <span className="dos-value text-cyan">{displayAuthor}</span>
                         </div>
                     )}
+
+                    <RiffMetadataRows
+                        riffInfo={catalogTrack?.riffInfo}
+                        copyrights={activeCopyrights}
+                        comments={activeComments}
+                        displayTitle={displayTitle}
+                        displayAuthor={displayAuthor}
+                    />
 
                     <div className="dos-row">
                         <span className="dos-label">PROFILE:</span>

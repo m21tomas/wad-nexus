@@ -13,8 +13,10 @@ import DosProgressBar from './DosProgressBar';
 import DosVolumeBar from './DosVolumeBar';
 import { DosPlaybackModes } from './DosPlaybackModes';
 import { WinampTransportControls } from './WinampTransportControls';
-import { extractAudioMetadata } from '../services/metadataParser';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
 import { StereoMonoIndicator } from './StereoMonoIndicator';
+import { RiffMetadataRows } from './RiffMetadataRows';
+import type { CatalogTrack } from '../data/musicCatalog';
 import './ChiptunePlayer.css';
 
 interface Mt32PlayerProps {
@@ -86,6 +88,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
     const [lcdDisplay, setLcdDisplay] = useState<string>('ROLAND MT-32 READY');
     const [lcdStatus, setLcdStatus] = useState<string>('READY');
     const [midiMode, setMidiMode] = useState<MidiPlaybackMode>('GENERAL MIDI (MAPPED)');
+
+    const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
     const parseMt32LcdText = (bytes: Uint8Array): string | null => {
         for (let i = 0; i < bytes.length - 8; i++) {
@@ -576,6 +580,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 author: selectedTrack?.composer
             });
 
+            setLoadedMeta({ url: fileUrl, meta });
+
             resetMt32State(romSet);
             parsedEventsRef.current = events;
             eventIndexRef.current = 0;
@@ -671,6 +677,17 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
     }
     const displayInfo = techParts.join(' | ');
 
+    const trackMeta = loadedMeta?.url === fileUrl ? loadedMeta.meta : null;
+    const catalogTrack = selectedTrack as CatalogTrack | undefined;
+    const activeCopyrights =
+        isThisActive && trackMeta?.copyrights?.length
+            ? trackMeta.copyrights
+            : catalogTrack?.copyrights;
+    const activeComments =
+        isThisActive && trackMeta?.comments?.length
+            ? trackMeta.comments
+            : catalogTrack?.comments;
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -747,6 +764,14 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                             <span className="dos-value text-cyan">{displayAuthor}</span>
                         </div>
                     )}
+
+                    <RiffMetadataRows
+                        riffInfo={catalogTrack?.riffInfo}
+                        copyrights={activeCopyrights}
+                        comments={activeComments}
+                        displayTitle={displayTitle}
+                        displayAuthor={displayAuthor}
+                    />
 
                     <div className="dos-row">
                         <span className="dos-label">MODE:</span>

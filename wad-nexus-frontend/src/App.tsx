@@ -3,24 +3,30 @@ import MainLayout from './components/MainLayout';
 import RetroPlayerPage from './components/RetroPlayerPage';
 import { FullAIArchvileViewer } from './Bestiary/Archvile/ArchvileAIComponent';
 import { AudioPlayerProvider } from './context/AudioPlayerProvider';
+import { UserMusicProvider } from './context/UserMusicProvider';
 import './App.css';
-// import Bestiary from './components/Bestiary'; // Jei turi atskirus failus
-// import WadFiles from './components/WadFiles';
+
+type NavTab = 'bestiary' | 'wad' | 'retro';
 
 export default function App() {
-    // Valdome aktyvų langą fone
-    const [activeTab, setActiveTab] = useState<'bestiary' | 'wad' | 'retro'>('bestiary');
+    const [activeTab, setActiveTab] = useState<NavTab>('bestiary');
+    const [hasVisitedRetro, setHasVisitedRetro] = useState(false);
 
-    // Sidebar turinio generavimas
+    const handleSelectTab = (tab: NavTab) => {
+        if (tab === 'retro') {
+            setHasVisitedRetro(true);
+        }
+        setActiveTab(tab);
+    };
+
     const sidebarContent = (
         <div style={{ fontFamily: 'monospace', display: 'flex', flexDirection: 'column', gap: '15px' }}>
             <h3 style={{ color: '#ff5555', margin: '0 0 10px 0', fontSize: '1.2rem', textTransform: 'uppercase' }}>
                 == NAVIGATION ==
             </h3>
-            
-            {/* Meniu punktai */}
-            <button 
-                onClick={() => setActiveTab('bestiary')}
+
+            <button
+                onClick={() => handleSelectTab('bestiary')}
                 style={{
                     background: 'none', border: 'none', textAlign: 'left', fontSize: '1.1rem', cursor: 'pointer',
                     color: activeTab === 'bestiary' ? '#00ff00' : '#aaaaaa',
@@ -30,8 +36,8 @@ export default function App() {
                 [ Bestiary ]
             </button>
 
-            <button 
-                onClick={() => setActiveTab('wad')}
+            <button
+                onClick={() => handleSelectTab('wad')}
                 style={{
                     background: 'none', border: 'none', textAlign: 'left', fontSize: '1.1rem', cursor: 'pointer',
                     color: activeTab === 'wad' ? '#00ff00' : '#aaaaaa',
@@ -41,8 +47,8 @@ export default function App() {
                 [ WAD Files ]
             </button>
 
-            <button 
-                onClick={() => setActiveTab('retro')}
+            <button
+                onClick={() => handleSelectTab('retro')}
                 style={{
                     background: 'none', border: 'none', textAlign: 'left', fontSize: '1.1rem', cursor: 'pointer',
                     color: activeTab === 'retro' ? '#00ff00' : '#aaaaaa',
@@ -54,37 +60,40 @@ export default function App() {
         </div>
     );
 
-    // Pagrindinio turinio atvaizdavimas pagal aktyvų meniu punktą
     const renderContent = () => {
-        switch (activeTab) {
-            case 'bestiary':
-                return (
+        return (
+            <>
+                {activeTab === 'bestiary' && (
                     <div>
-                        {/* Čia tavo dabar esantis Bestiary (pvz., Archvile AI systems) */}
                         <h2 className="text-yellow">Doom Classic Bestiary</h2>
                         <FullAIArchvileViewer />
                         <p>Archvile AI Systems block will go here...</p>
                     </div>
-                );
-            case 'wad':
-                return (
+                )}
+
+                {activeTab === 'wad' && (
                     <div>
                         <h2 className="text-cyan">WAD Files Database</h2>
                         <p>Wad management area...</p>
                     </div>
-                );
-            case 'retro':
-                return <RetroPlayerPage />;
-            default:
-                return <div>Pasirinkite meniu punktą.</div>;
-        }
+                )}
+
+                {hasVisitedRetro && (
+                    <div style={{ display: activeTab === 'retro' ? 'block' : 'none' }}>
+                        <RetroPlayerPage />
+                    </div>
+                )}
+            </>
+        );
     };
 
     return (
         <AudioPlayerProvider>
-            <MainLayout sidebarContent={sidebarContent}>
-                {renderContent()}
-            </MainLayout>
+            <UserMusicProvider>
+                <MainLayout sidebarContent={sidebarContent}>
+                    {renderContent()}
+                </MainLayout>
+            </UserMusicProvider>
         </AudioPlayerProvider>
     );
 }
