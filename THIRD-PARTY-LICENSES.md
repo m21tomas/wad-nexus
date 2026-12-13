@@ -31,10 +31,15 @@
 - **JS/WASM Package:** `libadlmidi-js`
 - **Upstream Repository:** https://github.com/Wohlstand/libADLMIDI
 
-## 5. AdPlug (AdLib / OPL2 / OPL3 Sound Player Library)
-- **Authors:** Simon Peter, Riven the Mage, and AdPlug Contributors
+## 5. AdPlug & webAdPlug (AdLib / OPL2 / OPL3 Sound Player Library)
+- **Upstream Authors:** Simon Peter, Riven the Mage, and AdPlug Contributors
+- **WebAssembly / WebAudio Port Author:** Jürgen Wothke (`webAdPlug`)
 - **License:** GNU Lesser General Public License v2.1 (LGPL-2.1)
-- **Upstream Repository:** https://github.com/adplug/adplug
+- **Upstream Repositories & Port:**
+  - https://github.com/adplug/adplug
+  - https://bitbucket.org/wothke/adplug/src/master/
+  - https://www.wothke.ch/webAdPlug/
+- **WASM Build & Source Note:** Uses the Emscripten WebAssembly build and JavaScript WebAudio adapter layer created by Jürgen Wothke (`webAdPlug`).
 
 ---
 
