@@ -60,6 +60,19 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
         return ptr ? this.module.UTF8ToString(ptr) : 'Unknown AWE32 error';
     }
 
+    getDramTelemetry() {
+        if (!this.module) {
+            return { dramUsedBytes: 0, dramTotalBytes: 0 };
+        }
+        const dramUsedBytes = typeof this.module._awe32_get_dram_used_bytes === 'function'
+            ? (this.module._awe32_get_dram_used_bytes() >>> 0)
+            : 0;
+        const dramTotalBytes = typeof this.module._awe32_get_dram_total_bytes === 'function'
+            ? (this.module._awe32_get_dram_total_bytes() >>> 0)
+            : 0;
+        return { dramUsedBytes, dramTotalBytes };
+    }
+
     hardResetSynth() {
         if (!this.isReady || !this.module) return;
         if (typeof this.module._awe32_reset === 'function') {
@@ -79,16 +92,13 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                     const {
                         wasmBinary,
                         romBuffer,
-                        bankBuffer,
-                        bankFileName,
-                        samplesInRom,
-                        overlayBankBuffer = null,
-                        overlayBankFileName = null,
-                        overlaySamplesInRom = false,
+                        bankChain = [],
                         driverVariant = 0,
                         ramKb = 8192,
                         reverbPreset = 4,
-                        chorusPreset = 2
+                        chorusPreset = 2,
+                        eqBass = 7,
+                        eqTreble = 7
                     } = msg;
 
                     this.emuSampleRate = sampleRate;
@@ -105,12 +115,6 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
 
                     this.module.FS.writeFile('/awe32.raw', new Uint8Array(romBuffer));
 
-                    const safeExt = (bankFileName && bankFileName.includes('.'))
-                        ? bankFileName.substring(bankFileName.lastIndexOf('.'))
-                        : '.sbk';
-                    const virtualBankPath = `/bank${safeExt}`;
-                    this.module.FS.writeFile(virtualBankPath, new Uint8Array(bankBuffer));
-
                     if (this.module._awe32_init(this.emuSampleRate, driverVariant, ramKb) !== 1) {
                         throw new Error('Failed to initialize AWE32 core.');
                     }
@@ -124,39 +128,144 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                         this.module._free(romPtr);
                     }
 
-                    const bankPtr = this.writeCString(virtualBankPath);
-                    try {
-                        if (this.module._awe32_load_bank(bankPtr, samplesInRom ? 1 : 0, -1) !== 1) {
-                            throw new Error(`Bank load failed: ${this.getLastError()}`);
-                        }
-                    } finally {
-                        this.module._free(bankPtr);
-                    }
-
-                    if (overlayBankBuffer && typeof this.module._awe32_add_bank === 'function') {
-                        const ovExt = (overlayBankFileName && overlayBankFileName.includes('.'))
-                            ? overlayBankFileName.substring(overlayBankFileName.lastIndexOf('.'))
+                    for (let i = 0; i < bankChain.length; i++) {
+                        const entry = bankChain[i];
+                        const safeExt = (entry.fileName && entry.fileName.includes('.'))
+                            ? entry.fileName.substring(entry.fileName.lastIndexOf('.'))
                             : '.sbk';
-                        const virtualOverlayPath = `/overlay_bank${ovExt}`;
-                        this.module.FS.writeFile(virtualOverlayPath, new Uint8Array(overlayBankBuffer));
+                        const virtualBankPath = `/bank_${i}${safeExt}`;
+                        this.module.FS.writeFile(virtualBankPath, new Uint8Array(entry.buffer));
 
-                        const ovPtr = this.writeCString(virtualOverlayPath);
+                        const bankPtr = this.writeCString(virtualBankPath);
+                        const samplesInRom = entry.samplesInRom ? 1 : 0;
+                        const midiBank = typeof entry.midiBank === 'number' ? entry.midiBank : -1;
+
                         try {
-                            if (this.module._awe32_add_bank(ovPtr, overlaySamplesInRom ? 1 : 0, -1) !== 1) {
-                                throw new Error(`Overlay bank load failed: ${this.getLastError()}`);
+                            const ok = i === 0
+                                ? this.module._awe32_load_bank(bankPtr, samplesInRom, midiBank)
+                                : this.module._awe32_add_bank(bankPtr, samplesInRom, midiBank);
+
+                            if (ok !== 1) {
+                                throw new Error(`Bank "${entry.fileName}" load failed: ${this.getLastError()}`);
                             }
                         } finally {
-                            this.module._free(ovPtr);
+                            this.module._free(bankPtr);
                         }
                     }
 
                     this.module._awe32_power_on();
                     this.module._awe32_set_reverb_preset(reverbPreset);
                     this.module._awe32_set_chorus_preset(chorusPreset);
-                    this.module._awe32_set_equalizer(1);
+
+                    if (typeof this.module._awe32_set_equalizer_levels === 'function') {
+                        this.module._awe32_set_equalizer_levels(eqBass, eqTreble);
+                    } else {
+                        this.module._awe32_set_equalizer(1);
+                    }
 
                     this.isReady = true;
-                    this.port.postMessage({ type: 'READY' });
+                    const telemetry = this.getDramTelemetry();
+                    this.port.postMessage({
+                        type: 'READY',
+                        dramUsedBytes: telemetry.dramUsedBytes,
+                        dramTotalBytes: telemetry.dramTotalBytes
+                    });
+                    break;
+                }
+
+                case 'SET_DRIVER': {
+                    if (!this.isReady || !this.module) break;
+                    if (typeof this.module._awe32_set_driver === 'function') {
+                        if (this.module._awe32_set_driver(msg.driverVariant) !== 1) {
+                            throw new Error(`Driver switch failed: ${this.getLastError()}`);
+                        }
+                        this.resetControllers();
+                        if (this.events.length > 0) {
+                            this.restoreMidiStateUpToIndex(this.eventIndex);
+                        }
+                    }
+                    const telemetry = this.getDramTelemetry();
+                    this.port.postMessage({
+                        type: 'HARDWARE_STATE',
+                        requestId: msg.requestId,
+                        dramUsedBytes: telemetry.dramUsedBytes,
+                        dramTotalBytes: telemetry.dramTotalBytes
+                    });
+                    break;
+                }
+
+                case 'SET_RAM_KB': {
+                    if (!this.isReady || !this.module) break;
+                    if (typeof this.module._awe32_set_ram_kb === 'function') {
+                        if (this.module._awe32_set_ram_kb(msg.ramKb) !== 1) {
+                            throw new Error(`DRAM resize failed: ${this.getLastError()}`);
+                        }
+                        this.resetControllers();
+                        if (this.events.length > 0) {
+                            this.restoreMidiStateUpToIndex(this.eventIndex);
+                        }
+                    }
+                    const telemetry = this.getDramTelemetry();
+                    this.port.postMessage({
+                        type: 'HARDWARE_STATE',
+                        requestId: msg.requestId,
+                        dramUsedBytes: telemetry.dramUsedBytes,
+                        dramTotalBytes: telemetry.dramTotalBytes
+                    });
+                    break;
+                }
+
+                case 'EXPORT_SF2': {
+                    const {
+                        requestId,
+                        bankName = 'WadNexus AWE32 Export',
+                        bakeRom = true,
+                        awe32Modulators = true
+                    } = msg;
+
+                    if (!this.isReady || !this.module || typeof this.module._awe32_export_sf2 !== 'function') {
+                        this.port.postMessage({
+                            type: 'SF2_EXPORTED',
+                            requestId,
+                            error: 'AWE32 SF2 exporter is not available in WASM bridge.'
+                        });
+                        break;
+                    }
+
+                    const namePtr = this.writeCString(bankName);
+                    const outSizePtr = this.module._malloc(4);
+                    this.module.HEAPU32[outSizePtr >> 2] = 0;
+
+                    try {
+                        const sf2Ptr = this.module._awe32_export_sf2(
+                            namePtr,
+                            bakeRom ? 1 : 0,
+                            awe32Modulators ? 1 : 0,
+                            outSizePtr
+                        );
+                        const sf2Size = this.module.HEAPU32[outSizePtr >> 2];
+
+                        if (!sf2Ptr || sf2Size === 0) {
+                            this.port.postMessage({
+                                type: 'SF2_EXPORTED',
+                                requestId,
+                                error: this.getLastError()
+                            });
+                        } else {
+                            const sf2Copy = this.module.HEAPU8.slice(sf2Ptr, sf2Ptr + sf2Size);
+                            this.port.postMessage(
+                                {
+                                    type: 'SF2_EXPORTED',
+                                    requestId,
+                                    sf2Buffer: sf2Copy.buffer
+                                },
+                                [sf2Copy.buffer]
+                            );
+                        }
+                    } finally {
+                        this.module._free(namePtr);
+                        this.module._free(outSizePtr);
+                    }
                     break;
                 }
 
@@ -267,15 +376,14 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                     if (typeof msg.chorusPreset === 'number') {
                         this.module._awe32_set_chorus_preset(msg.chorusPreset);
                     }
-                    if (typeof msg.equalizer === 'boolean') {
-                        this.module._awe32_set_equalizer(msg.equalizer ? 1 : 0);
-                    }
                     if (
-                        typeof msg.bass === 'number' &&
-                        typeof msg.treble === 'number' &&
+                        typeof msg.eqBass === 'number' &&
+                        typeof msg.eqTreble === 'number' &&
                         typeof this.module._awe32_set_equalizer_levels === 'function'
                     ) {
-                        this.module._awe32_set_equalizer_levels(msg.bass, msg.treble);
+                        this.module._awe32_set_equalizer_levels(msg.eqBass, msg.eqTreble);
+                    } else if (typeof msg.equalizer === 'boolean') {
+                        this.module._awe32_set_equalizer(msg.equalizer ? 1 : 0);
                     }
                     break;
                 }

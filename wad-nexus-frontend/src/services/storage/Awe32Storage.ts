@@ -1,30 +1,54 @@
-// src/services/Awe32Storage.ts
+// src/services/storage/Awe32Storage.ts
 /**
  * @file Awe32Storage.ts
  * @brief Persistent IndexedDB storage, recursive zero-dependency ZIP extractor,
- *        and header-verified SoundFont / Wave ROM storage matching AWE32Emu
- *        SoundFont.cpp and Emu8000Regs.h (24-bit addressing / 28 MB max DRAM).
+ *        ordered SoundFont chain manager (OVR / @1..@127 slots), and hardware
+ *        configuration storage matching AWE32Emu (24-bit addressing / 28 MB max DRAM).
  */
 
 const DB_NAME = 'wadnexus_awe32_storage';
 const DB_VERSION = 1;
 const STORE_FILES = 'awe32_files';
+
 const ACTIVE_BANK_KEY = 'wadnexus_awe32_active_bank';
 const OVERLAY_BANK_KEY = 'wadnexus_awe32_overlay_bank';
+const BANK_CHAIN_KEY = 'wadnexus_awe32_bank_chain_v1';
+const DRIVER_VARIANT_KEY = 'wadnexus_awe32_driver_variant';
+const RAM_KB_KEY = 'wadnexus_awe32_ram_kb';
+
 const MAX_ZIP_DEPTH = 4;
 const AWE32_WAVE_ROM_SIZE = 1048576; // Exact 1 MB (1024 * 1024 bytes)
-
-// EMU8000 24-bit sample word addressing = 16,777,216 words = 32 MB total address space.
-// First 0x200000 words (4 MB) are reserved for Wave ROM (kDramOffset = 0x200000u),
-// leaving 0xE00000 words = 28 MB (29,360,128 bytes) max user DRAM payload.
 const AWE32_MAX_DRAM_BYTES = 28 * 1024 * 1024;
+
+export type Awe32DriverVariant = 0 | 1 | 2; // 0 = Win95 (SBAWE.VXD), 1 = DOS (SBAWE32.MDI), 2 = DOS SDK
+export type Awe32RamKb = 512 | 2048 | 8192 | 28672;
 
 export interface StoredAwe32Bank {
   id: string;
   name: string;
   size: number;
   samplesInRom: boolean;
-  driverVariant: 0 | 1; // 0 = Win95 (SBK/SF2), 1 = DOS (SBAWE32.MDI)
+  driverVariant: 0 | 1; // 0 = SBK/SF2, 1 = DOS MDI driver
+  buffer: ArrayBuffer;
+}
+
+export interface Awe32BankChainEntry {
+  uid: string;
+  bankId: string;
+  /** -1 = OVR (Bank 0 override / ROM bank description), 1..127 = dedicated CC 0 slot (@1..@127) */
+  midiBank: number;
+  /** Optional user override for ROM-only sample mapping (--rombank) */
+  samplesInRomOverride?: boolean;
+}
+
+export interface ResolvedAwe32ChainItem {
+  uid: string;
+  bankId: string;
+  name: string;
+  size: number;
+  samplesInRom: boolean;
+  driverVariant: 0 | 1;
+  midiBank: number;
   buffer: ArrayBuffer;
 }
 
@@ -32,14 +56,21 @@ export interface Awe32InventoryStatus {
   hasRom: boolean;
   romName: string | null;
   banks: Omit<StoredAwe32Bank, 'buffer'>[];
+  bankChain: Awe32BankChainEntry[];
   activeBankId: string | null;
   overlayBankId: string | null;
+  driverVariant: Awe32DriverVariant;
+  ramKb: Awe32RamKb;
   isReady: boolean;
 }
 
 interface ExtractedCandidate {
   fileName: string;
   buffer: ArrayBuffer;
+}
+
+function generateEntryUid(): string {
+  return `chain_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function isZipBuffer(fileName: string, buffer: ArrayBuffer): boolean {
@@ -104,25 +135,9 @@ function inspectSoundFontBuffer(buffer: ArrayBuffer): {
   };
 }
 
-/*
-function isValidMilesMdiDriver(buffer: ArrayBuffer): boolean {
-  if (buffer.byteLength < 7) return false;
-  const b = new Uint8Array(buffer, 0, 7);
-  return (
-    b[0] === 0x41 && // 'A'
-    b[1] === 0x49 && // 'I'
-    b[2] === 0x4c && // 'L'
-    b[3] === 0x33 && // '3'
-    b[4] === 0x4d && // 'M'
-    b[5] === 0x44 && // 'D'
-    b[6] === 0x49    // 'I'
-  );
-}
-*/
 /**
  * Locates the "AIL3MDI" header inside 1994 raw (32 KB) or 1995 MZ-wrapped (37 KB+)
- * Miles Sound System .MDI drivers and returns a buffer starting at "AIL3MDI"
- * so both storage validation and C++ SoundFont.cpp recognize it cleanly.
+ * Miles Sound System .MDI drivers and returns a buffer starting at "AIL3MDI".
  */
 function normalizeMilesMdiDriver(buffer: ArrayBuffer): ArrayBuffer | null {
   if (buffer.byteLength < 7) return null;
@@ -249,7 +264,226 @@ async function collectCandidatesFromZip(
   }
 }
 
+function readStoredBankChain(validBankIds: Set<string>, fallbackBanks: Omit<StoredAwe32Bank, 'buffer'>[]): Awe32BankChainEntry[] {
+  let parsed: Awe32BankChainEntry[] | null = null;
+  try {
+    const raw = localStorage.getItem(BANK_CHAIN_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        parsed = arr
+          .filter((item): item is Awe32BankChainEntry =>
+            item &&
+            typeof item.bankId === 'string' &&
+            validBankIds.has(item.bankId)
+          )
+          .map(item => ({
+            uid: typeof item.uid === 'string' && item.uid ? item.uid : generateEntryUid(),
+            bankId: item.bankId,
+            midiBank: typeof item.midiBank === 'number' ? item.midiBank : -1,
+            ...(typeof item.samplesInRomOverride === 'boolean'
+              ? { samplesInRomOverride: item.samplesInRomOverride }
+              : {})
+          }));
+      }
+    }
+  } catch {
+    parsed = null;
+  }
+
+  // One-time migration from legacy 2-slot keys (ACTIVE_BANK_KEY / OVERLAY_BANK_KEY)
+  if (!parsed) {
+    parsed = [];
+    const legacyBase = localStorage.getItem(ACTIVE_BANK_KEY);
+    const legacyOverlay = localStorage.getItem(OVERLAY_BANK_KEY);
+
+    if (legacyBase && validBankIds.has(legacyBase)) {
+      parsed.push({ uid: generateEntryUid(), bankId: legacyBase, midiBank: -1 });
+    } else if (fallbackBanks.length > 0) {
+      const mdiBank = fallbackBanks.find(b => b.driverVariant === 1);
+      const initial = mdiBank ?? fallbackBanks[0];
+      parsed.push({ uid: generateEntryUid(), bankId: initial.id, midiBank: -1 });
+    }
+
+    if (legacyOverlay && legacyOverlay !== legacyBase && validBankIds.has(legacyOverlay)) {
+      parsed.push({ uid: generateEntryUid(), bankId: legacyOverlay, midiBank: -1 });
+    }
+
+    if (parsed.length > 0) {
+      localStorage.setItem(BANK_CHAIN_KEY, JSON.stringify(parsed));
+    }
+  }
+
+  if (parsed.length === 0 && fallbackBanks.length > 0) {
+    const mdiBank = fallbackBanks.find(b => b.driverVariant === 1);
+    const initial = mdiBank ?? fallbackBanks[0];
+    parsed = [{ uid: generateEntryUid(), bankId: initial.id, midiBank: -1 }];
+    localStorage.setItem(BANK_CHAIN_KEY, JSON.stringify(parsed));
+  }
+
+  return parsed;
+}
+
 export const awe32Storage = {
+  getDriverVariant(): Awe32DriverVariant {
+    const raw = Number(localStorage.getItem(DRIVER_VARIANT_KEY));
+    if (raw === 1 || raw === 2) return raw;
+    return 0;
+  },
+
+  setDriverVariant(variant: Awe32DriverVariant): void {
+    localStorage.setItem(DRIVER_VARIANT_KEY, String(variant));
+  },
+
+  getRamKb(): Awe32RamKb {
+    const raw = Number(localStorage.getItem(RAM_KB_KEY));
+    if (raw === 512 || raw === 2048 || raw === 8192 || raw === 28672) {
+      return raw;
+    }
+    return 8192;
+  },
+
+  setRamKb(ramKb: Awe32RamKb): void {
+    localStorage.setItem(RAM_KB_KEY, String(ramKb));
+  },
+
+  setBankChain(entries: Awe32BankChainEntry[]): void {
+    localStorage.setItem(BANK_CHAIN_KEY, JSON.stringify(entries));
+    if (entries.length > 0) {
+      localStorage.setItem(ACTIVE_BANK_KEY, entries[0].bankId);
+      if (entries.length > 1) {
+        localStorage.setItem(OVERLAY_BANK_KEY, entries[1].bankId);
+      } else {
+        localStorage.removeItem(OVERLAY_BANK_KEY);
+      }
+    } else {
+      localStorage.removeItem(ACTIVE_BANK_KEY);
+      localStorage.removeItem(OVERLAY_BANK_KEY);
+    }
+  },
+
+  async setBaseBankInChain(bankId: string): Promise<Awe32BankChainEntry[]> {
+    const status = await this.getInventoryStatus();
+    const targetBank = status.banks.find(b => b.id === bankId);
+    if (!targetBank) return status.bankChain;
+
+    const existingFirst = status.bankChain[0];
+    const updatedFirst: Awe32BankChainEntry = {
+      uid: existingFirst?.uid ?? generateEntryUid(),
+      bankId,
+      midiBank: existingFirst?.midiBank ?? -1
+    };
+
+    const nextChain: Awe32BankChainEntry[] = [
+      updatedFirst,
+      ...status.bankChain.slice(1)
+    ];
+    this.setBankChain(nextChain);
+
+    // Automatically switch to DOS driver family when selecting a Miles .MDI driver bank
+    if (targetBank.driverVariant === 1) {
+      this.setDriverVariant(1);
+    }
+
+    return nextChain;
+  },
+
+  async addBankToChain(bankId: string, midiBank = -1): Promise<Awe32BankChainEntry[]> {
+    const status = await this.getInventoryStatus();
+    const targetBank = status.banks.find(b => b.id === bankId);
+    if (!targetBank) return status.bankChain;
+
+    const nextChain: Awe32BankChainEntry[] = [
+      ...status.bankChain,
+      {
+        uid: generateEntryUid(),
+        bankId,
+        midiBank
+      }
+    ];
+    this.setBankChain(nextChain);
+
+    // Automatically switch to DOS driver family when adding a Miles .MDI driver bank
+    if (targetBank.driverVariant === 1) {
+      this.setDriverVariant(1);
+    }
+
+    return nextChain;
+  },
+
+  async removeBankFromChain(uid: string): Promise<Awe32BankChainEntry[]> {
+    const status = await this.getInventoryStatus();
+    const nextChain = status.bankChain.filter(item => item.uid !== uid);
+    this.setBankChain(nextChain);
+    return nextChain;
+  },
+
+  async moveBankInChain(uid: string, direction: 'up' | 'down'): Promise<Awe32BankChainEntry[]> {
+    const status = await this.getInventoryStatus();
+    const chain = [...status.bankChain];
+    const idx = chain.findIndex(item => item.uid === uid);
+    if (idx === -1) return chain;
+
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= chain.length) return chain;
+
+    const tmp = chain[idx];
+    chain[idx] = chain[swapIdx];
+    chain[swapIdx] = tmp;
+
+    this.setBankChain(chain);
+    return chain;
+  },
+
+  async setChainEntryMidiBank(uid: string, midiBank: number): Promise<Awe32BankChainEntry[]> {
+    const status = await this.getInventoryStatus();
+    const clamped = midiBank < 0 ? -1 : Math.max(1, Math.min(127, Math.round(midiBank)));
+    const nextChain = status.bankChain.map(item =>
+      item.uid === uid ? { ...item, midiBank: clamped } : item
+    );
+    this.setBankChain(nextChain);
+    return nextChain;
+  },
+
+  async setChainEntryRomMode(uid: string, samplesInRomOverride: boolean | undefined): Promise<Awe32BankChainEntry[]> {
+    const status = await this.getInventoryStatus();
+    const nextChain = status.bankChain.map(item => {
+      if (item.uid !== uid) return item;
+      const updated: Awe32BankChainEntry = {
+        uid: item.uid,
+        bankId: item.bankId,
+        midiBank: item.midiBank
+      };
+      if (typeof samplesInRomOverride === 'boolean') {
+        updated.samplesInRomOverride = samplesInRomOverride;
+      }
+      return updated;
+    });
+    this.setBankChain(nextChain);
+    return nextChain;
+  },
+
+  async deleteStoredBank(bankId: string): Promise<Awe32InventoryStatus> {
+    const db = await openAwe32Database();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_FILES, 'readwrite');
+      tx.objectStore(STORE_FILES).delete(bankId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error ?? new Error('Failed to delete SoundFont bank from IndexedDB.'));
+      };
+    });
+
+    const status = await this.getInventoryStatus();
+    const filteredChain = status.bankChain.filter(item => item.bankId !== bankId);
+    this.setBankChain(filteredChain);
+    return this.getInventoryStatus();
+  },
+
   async getInventoryStatus(): Promise<Awe32InventoryStatus> {
     const db = await openAwe32Database();
 
@@ -279,27 +513,22 @@ export const awe32Storage = {
             driverVariant: (b.driverVariant ?? 0) as 0 | 1
           }));
 
-        let activeBankId = localStorage.getItem(ACTIVE_BANK_KEY);
-        if (banks.length > 0 && !banks.some(b => b.id === activeBankId)) {
-          activeBankId = banks[0].id;
-          localStorage.setItem(ACTIVE_BANK_KEY, activeBankId);
-        } else if (banks.length === 0) {
-          activeBankId = null;
-        }
+        const validIds = new Set(banks.map(b => b.id));
+        const bankChain = readStoredBankChain(validIds, banks);
 
-        let overlayBankId = localStorage.getItem(OVERLAY_BANK_KEY);
-        if (!overlayBankId || overlayBankId === activeBankId || !banks.some(b => b.id === overlayBankId)) {
-          overlayBankId = null;
-          localStorage.removeItem(OVERLAY_BANK_KEY);
-        }
+        const activeBankId = bankChain[0]?.bankId ?? null;
+        const overlayBankId = bankChain[1]?.bankId ?? null;
 
         resolve({
           hasRom: Boolean(rom),
           romName: rom ? rom.name : null,
           banks,
+          bankChain,
           activeBankId,
           overlayBankId,
-          isReady: Boolean(rom) && banks.length > 0
+          driverVariant: this.getDriverVariant(),
+          ramKb: this.getRamKb(),
+          isReady: Boolean(rom) && bankChain.length > 0
         });
       };
 
@@ -310,54 +539,127 @@ export const awe32Storage = {
     });
   },
 
-  async getActiveBuffers(): Promise<{
+  async getActiveChainBuffers(): Promise<{
     romBuffer: ArrayBuffer;
-    bank: StoredAwe32Bank;
-    overlayBank: StoredAwe32Bank | null;
+    chain: ResolvedAwe32ChainItem[];
+    driverVariant: Awe32DriverVariant;
+    ramKb: Awe32RamKb;
   } | null> {
     const status = await this.getInventoryStatus();
-    if (!status.isReady || !status.activeBankId) return null;
+    if (!status.isReady || status.bankChain.length === 0) return null;
 
     const db = await openAwe32Database();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_FILES, 'readonly');
       const store = tx.objectStore(STORE_FILES);
-      const romReq = store.get('ROM_1MB');
-      const bankReq = store.get(status.activeBankId!);
-      const overlayReq = status.overlayBankId ? store.get(status.overlayBankId) : null;
+      const req = store.getAll();
 
-      tx.oncomplete = () => {
+      req.onsuccess = () => {
         db.close();
-        if (!romReq.result?.buffer || !bankReq.result?.buffer) {
+        const records = (req.result as Array<StoredAwe32Bank & { id: string; buffer: ArrayBuffer }>) ?? [];
+        const romRec = records.find(r => r.id === 'ROM_1MB');
+        if (!romRec?.buffer) {
           resolve(null);
           return;
         }
+
+        const byId = new Map<string, StoredAwe32Bank>();
+        for (const r of records) {
+          if (r.id.startsWith('BANK_') && r.buffer) {
+            byId.set(r.id, r);
+          }
+        }
+
+        const resolvedChain: ResolvedAwe32ChainItem[] = [];
+        for (const entry of status.bankChain) {
+          const bankRec = byId.get(entry.bankId);
+          if (!bankRec) continue;
+
+          resolvedChain.push({
+            uid: entry.uid,
+            bankId: bankRec.id,
+            name: bankRec.name,
+            size: bankRec.size,
+            samplesInRom: typeof entry.samplesInRomOverride === 'boolean'
+              ? entry.samplesInRomOverride
+              : bankRec.samplesInRom,
+            driverVariant: bankRec.driverVariant,
+            midiBank: entry.midiBank,
+            buffer: bankRec.buffer
+          });
+        }
+
+        if (resolvedChain.length === 0) {
+          resolve(null);
+          return;
+        }
+
         resolve({
-          romBuffer: romReq.result.buffer as ArrayBuffer,
-          bank: bankReq.result as StoredAwe32Bank,
-          overlayBank: (overlayReq?.result?.buffer ? (overlayReq.result as StoredAwe32Bank) : null)
+          romBuffer: romRec.buffer,
+          chain: resolvedChain,
+          driverVariant: status.driverVariant,
+          ramKb: status.ramKb
         });
       };
 
-      tx.onerror = () => {
+      req.onerror = () => {
         db.close();
-        reject(tx.error ?? new Error('Failed to load AWE32 buffers from IndexedDB.'));
+        reject(req.error ?? new Error('Failed to load AWE32 bank chain buffers from IndexedDB.'));
       };
     });
   },
 
-  setActiveBank(bankId: string): void {
-    localStorage.setItem(ACTIVE_BANK_KEY, bankId);
-    if (localStorage.getItem(OVERLAY_BANK_KEY) === bankId) {
-      localStorage.removeItem(OVERLAY_BANK_KEY);
-    }
+  // Backward-compatible wrapper for legacy callers
+  async getActiveBuffers(): Promise<{
+    romBuffer: ArrayBuffer;
+    bank: StoredAwe32Bank;
+    overlayBank: StoredAwe32Bank | null;
+  } | null> {
+    const active = await this.getActiveChainBuffers();
+    if (!active || active.chain.length === 0) return null;
+
+    const first = active.chain[0];
+    const second = active.chain[1] ?? null;
+
+    return {
+      romBuffer: active.romBuffer,
+      bank: {
+        id: first.bankId,
+        name: first.name,
+        size: first.size,
+        samplesInRom: first.samplesInRom,
+        driverVariant: first.driverVariant,
+        buffer: first.buffer
+      },
+      overlayBank: second
+        ? {
+          id: second.bankId,
+          name: second.name,
+          size: second.size,
+          samplesInRom: second.samplesInRom,
+          driverVariant: second.driverVariant,
+          buffer: second.buffer
+        }
+        : null
+    };
   },
 
+  // Backward-compatible wrapper for legacy callers
+  setActiveBank(bankId: string): void {
+    this.setBankChain([{ uid: generateEntryUid(), bankId, midiBank: -1 }]);
+  },
+
+  // Backward-compatible wrapper for legacy callers
   setOverlayBank(bankId: string | null): void {
-    if (!bankId) {
-      localStorage.removeItem(OVERLAY_BANK_KEY);
+    const baseId = localStorage.getItem(ACTIVE_BANK_KEY);
+    if (!baseId) return;
+    if (!bankId || bankId === baseId) {
+      this.setBankChain([{ uid: generateEntryUid(), bankId: baseId, midiBank: -1 }]);
     } else {
-      localStorage.setItem(OVERLAY_BANK_KEY, bankId);
+      this.setBankChain([
+        { uid: generateEntryUid(), bankId: baseId, midiBank: -1 },
+        { uid: generateEntryUid(), bankId, midiBank: -1 }
+      ]);
     }
   },
 
@@ -432,22 +734,6 @@ export const awe32Storage = {
         }
       }
 
-      /*
-      // 3. DOS Miles Sound System driver ("AIL3MDI")
-      if (lower.endsWith('.mdi') && isValidMilesMdiDriver(buffer)) {
-        const bankId = `BANK_${fileName.toUpperCase()}`;
-        records.push({
-          id: bankId,
-          name: fileName,
-          size: buffer.byteLength,
-          samplesInRom: true,
-          driverVariant: 1,
-          buffer
-        });
-        importedBanks.push({ id: bankId, isDriverMdi: true });
-        importedCount++;
-      }
-      */
       // 3. DOS Miles Sound System driver ("AIL3MDI" at offset 0 or after 1995 MZ stub)
       if (lower.endsWith('.mdi')) {
         const normalizedMdi = normalizeMilesMdiDriver(buffer);
@@ -466,35 +752,21 @@ export const awe32Storage = {
         }
       }
     }
-    /*
-    if (importedBanks.length > 0) {
-      const mdiBank = importedBanks.find(b => b.isDriverMdi);
-      if (mdiBank) {
-        localStorage.setItem(ACTIVE_BANK_KEY, mdiBank.id);
-        const nonMdi = importedBanks.find(b => !b.isDriverMdi);
-        if (nonMdi) {
-          localStorage.setItem(OVERLAY_BANK_KEY, nonMdi.id);
+
+    // Only assign an initial Base Bank if the active chain is completely empty (first-time setup).
+    // Otherwise, store all newly imported SoundFonts in IndexedDB without altering the active chain.
+    if (importedBanks.length > 0 && existingStatus.bankChain.length === 0) {
+      const initialBank = importedBanks.find(b => b.isDriverMdi) ?? importedBanks[0];
+      this.setBankChain([
+        {
+          uid: generateEntryUid(),
+          bankId: initialBank.id,
+          midiBank: -1
         }
-      } else if (!existingStatus.activeBankId) {
-        localStorage.setItem(ACTIVE_BANK_KEY, importedBanks[0].id);
-        if (importedBanks.length > 1) {
-          localStorage.setItem(OVERLAY_BANK_KEY, importedBanks[1].id);
-        }
-      } else {
-        // Keep the existing base bank (e.g. SBAWE32.MDI) and auto-layer the newly added bank on top
-        const newOverlay = importedBanks[importedBanks.length - 1];
-        if (newOverlay.id !== existingStatus.activeBankId) {
-          localStorage.setItem(OVERLAY_BANK_KEY, newOverlay.id);
-        }
-      }
-    }
-    */
-   if (importedBanks.length > 0) {
-      // Only the very first time (when no BASE bank is present) selecting an initial BASE, so that the synthesizer can start up.
-      if (!existingStatus.activeBankId) {
-        const mdiBank = importedBanks.find(b => b.isDriverMdi);
-        const initialBase = mdiBank ?? importedBanks[0];
-        localStorage.setItem(ACTIVE_BANK_KEY, initialBase.id);
+      ]);
+
+      if (initialBank.isDriverMdi) {
+        this.setDriverVariant(1);
       }
     }
 
@@ -526,6 +798,10 @@ export const awe32Storage = {
   async clearAll(): Promise<void> {
     localStorage.removeItem(ACTIVE_BANK_KEY);
     localStorage.removeItem(OVERLAY_BANK_KEY);
+    localStorage.removeItem(BANK_CHAIN_KEY);
+    localStorage.removeItem(DRIVER_VARIANT_KEY);
+    localStorage.removeItem(RAM_KB_KEY);
+
     const db = await openAwe32Database();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_FILES, 'readwrite');

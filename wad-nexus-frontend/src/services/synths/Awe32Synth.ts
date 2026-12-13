@@ -1,5 +1,11 @@
 // src/services/synths/Awe32Synth.ts
-import { awe32Storage, type StoredAwe32Bank } from '../storage/Awe32Storage';
+import {
+  awe32Storage,
+  type Awe32DriverVariant,
+  type Awe32RamKb,
+  type ResolvedAwe32ChainItem,
+  type StoredAwe32Bank
+} from '../storage/Awe32Storage';
 import { unwrapRiffMidi } from '../metadataParser';
 
 interface ScheduledMidiEvent {
@@ -10,12 +16,20 @@ interface ScheduledMidiEvent {
 }
 
 interface WorkletOutboundMessage {
-  type: 'READY' | 'CLOCK' | 'ENDED' | 'ERROR' | 'XMI_CONVERTED';
+  type: 'READY' | 'CLOCK' | 'ENDED' | 'ERROR' | 'XMI_CONVERTED' | 'SF2_EXPORTED' | 'HARDWARE_STATE';
   currentTimeSeconds?: number;
   message?: string;
   requestId?: number;
   smfBuffer?: ArrayBuffer;
+  sf2Buffer?: ArrayBuffer;
+  dramUsedBytes?: number;
+  dramTotalBytes?: number;
   error?: string;
+}
+
+export interface Awe32DramTelemetry {
+  dramUsedBytes: number;
+  dramTotalBytes: number;
 }
 
 export const AWE32_REVERB_PRESETS = [
@@ -38,6 +52,19 @@ export const AWE32_CHORUS_PRESETS = [
   { id: 5, label: 'Flanger' },
   { id: 6, label: 'Short Delay' },
   { id: 7, label: 'Short Delay (FB)' }
+] as const;
+
+export const AWE32_DRIVER_FAMILIES = [
+  { id: 0 as Awe32DriverVariant, label: 'Win95 (SBAWE.VXD)' },
+  { id: 1 as Awe32DriverVariant, label: 'DOS (SBAWE32.MDI)' },
+  { id: 2 as Awe32DriverVariant, label: 'DOS SDK (midieng)' }
+] as const;
+
+export const AWE32_RAM_OPTIONS = [
+  { kb: 512 as Awe32RamKb, label: '512 KB' },
+  { kb: 2048 as Awe32RamKb, label: '2 MB' },
+  { kb: 8192 as Awe32RamKb, label: '8 MB' },
+  { kb: 28672 as Awe32RamKb, label: '28 MB' }
 ] as const;
 
 function isXmiBuffer(buffer: ArrayBuffer): boolean {
@@ -290,24 +317,39 @@ export class Awe32Synth {
   private isInitialized = false;
   private isLoaded = false;
   private isWorkletReady = false;
-  private activeBankMeta: Omit<StoredAwe32Bank, 'buffer'> | null = null;
-  private overlayBankMeta: Omit<StoredAwe32Bank, 'buffer'> | null = null;
-  private currentVolume = 0.7;
 
+  private loadedChainSignature = '';
+  private activeChainMeta: Omit<ResolvedAwe32ChainItem, 'buffer'>[] = [];
+  private driverVariant: Awe32DriverVariant = awe32Storage.getDriverVariant();
+  private ramKb: Awe32RamKb = awe32Storage.getRamKb();
+  private dramUsedBytes = 0;
+  private dramTotalBytes = awe32Storage.getRamKb() * 1024;
+
+  private currentVolume = 0.7;
   private reverbPreset = 4; // Hall 2
   private chorusPreset = 2; // Chorus 3
-  private equalizerEnabled = true;
+  private eqBass = 7;       // Creative default boost (0..11, 5 = flat)
+  private eqTreble = 7;     // Creative default boost (0..11, 5 = flat)
 
   private events: ScheduledMidiEvent[] = [];
   private durationSeconds = 0;
   private currentTimeSeconds = 0;
   private onEndedCallback: (() => void) | null = null;
+  private onDramTelemetryCallback: ((telemetry: Awe32DramTelemetry) => void) | null = null;
   private loopSingleTrack = false;
 
-  private xmiRequestSeq = 0;
+  private requestSeq = 0;
   private pendingXmiRequests = new Map<
     number,
     { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
+  >();
+  private pendingSf2ExportRequests = new Map<
+    number,
+    { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
+  >();
+  private pendingHardwareRequests = new Map<
+    number,
+    { resolve: (telemetry: Awe32DramTelemetry) => void; reject: (err: Error) => void }
   >();
 
   private pendingSequenceLoad: {
@@ -323,16 +365,57 @@ export class Awe32Synth {
     return this.isLoaded && this.isWorkletReady;
   }
 
-  public getActiveBankMeta(): Omit<StoredAwe32Bank, 'buffer'> | null {
-    return this.activeBankMeta;
+  public getActiveChainMeta(): Omit<ResolvedAwe32ChainItem, 'buffer'>[] {
+    return this.activeChainMeta;
   }
 
+  // Backward-compatible helper for existing UI components
+  public getActiveBankMeta(): Omit<StoredAwe32Bank, 'buffer'> | null {
+    const first = this.activeChainMeta[0];
+    if (!first) return null;
+    return {
+      id: first.bankId,
+      name: first.name,
+      size: first.size,
+      samplesInRom: first.samplesInRom,
+      driverVariant: first.driverVariant
+    };
+  }
+
+  // Backward-compatible helper for existing UI components
   public getOverlayBankMeta(): Omit<StoredAwe32Bank, 'buffer'> | null {
-    return this.overlayBankMeta;
+    const second = this.activeChainMeta[1];
+    if (!second) return null;
+    return {
+      id: second.bankId,
+      name: second.name,
+      size: second.size,
+      samplesInRom: second.samplesInRom,
+      driverVariant: second.driverVariant
+    };
   }
 
   public getSampleRate(): number {
     return this.audioCtx?.sampleRate ?? 44100;
+  }
+
+  public getDriverVariant(): Awe32DriverVariant {
+    return this.driverVariant;
+  }
+
+  public getRamKb(): Awe32RamKb {
+    return this.ramKb;
+  }
+
+  public getDramTelemetry(): Awe32DramTelemetry {
+    return {
+      dramUsedBytes: this.dramUsedBytes,
+      dramTotalBytes: this.dramTotalBytes
+    };
+  }
+
+  public setOnDramTelemetry(callback: ((telemetry: Awe32DramTelemetry) => void) | null): void {
+    this.onDramTelemetryCallback = callback;
   }
 
   public getReverbPreset(): number {
@@ -343,14 +426,38 @@ export class Awe32Synth {
     return this.chorusPreset;
   }
 
+  public getEqBass(): number {
+    return this.eqBass;
+  }
+
+  public getEqTreble(): number {
+    return this.eqTreble;
+  }
+
   public isEqualizerEnabled(): boolean {
-    return this.equalizerEnabled;
+    return this.eqBass !== 5 || this.eqTreble !== 5;
+  }
+
+  public setEqualizerLevels(bass: number, treble: number): void {
+    this.eqBass = Math.max(0, Math.min(11, Math.round(bass)));
+    this.eqTreble = Math.max(0, Math.min(11, Math.round(treble)));
+
+    this.workletNode?.port.postMessage({
+      type: 'SET_EFFECTS',
+      reverbPreset: this.reverbPreset,
+      chorusPreset: this.chorusPreset,
+      eqBass: this.eqBass,
+      eqTreble: this.eqTreble,
+      equalizer: this.isEqualizerEnabled()
+    });
   }
 
   public setEffects(options: {
     reverbPreset?: number;
     chorusPreset?: number;
     equalizer?: boolean;
+    eqBass?: number;
+    eqTreble?: number;
   }): void {
     if (typeof options.reverbPreset === 'number') {
       this.reverbPreset = Math.max(0, Math.min(7, options.reverbPreset));
@@ -358,15 +465,90 @@ export class Awe32Synth {
     if (typeof options.chorusPreset === 'number') {
       this.chorusPreset = Math.max(0, Math.min(7, options.chorusPreset));
     }
-    if (typeof options.equalizer === 'boolean') {
-      this.equalizerEnabled = options.equalizer;
+    if (typeof options.eqBass === 'number') {
+      this.eqBass = Math.max(0, Math.min(11, Math.round(options.eqBass)));
+    }
+    if (typeof options.eqTreble === 'number') {
+      this.eqTreble = Math.max(0, Math.min(11, Math.round(options.eqTreble)));
+    }
+    if (
+      typeof options.equalizer === 'boolean' &&
+      typeof options.eqBass !== 'number' &&
+      typeof options.eqTreble !== 'number'
+    ) {
+      this.eqBass = options.equalizer ? 7 : 5;
+      this.eqTreble = options.equalizer ? 7 : 5;
     }
 
     this.workletNode?.port.postMessage({
       type: 'SET_EFFECTS',
       reverbPreset: this.reverbPreset,
       chorusPreset: this.chorusPreset,
-      equalizer: this.equalizerEnabled
+      eqBass: this.eqBass,
+      eqTreble: this.eqTreble,
+      equalizer: this.isEqualizerEnabled()
+    });
+  }
+
+  public async setDriverVariant(variant: Awe32DriverVariant): Promise<Awe32DramTelemetry> {
+    this.driverVariant = variant;
+    awe32Storage.setDriverVariant(variant);
+
+    if (!this.workletNode || !this.isWorkletReady) {
+      return this.getDramTelemetry();
+    }
+
+    const requestId = ++this.requestSeq;
+    return new Promise<Awe32DramTelemetry>((resolve, reject) => {
+      this.pendingHardwareRequests.set(requestId, { resolve, reject });
+      this.workletNode!.port.postMessage({
+        type: 'SET_DRIVER',
+        requestId,
+        driverVariant: variant
+      });
+    });
+  }
+
+  public async setRamKb(ramKb: Awe32RamKb): Promise<Awe32DramTelemetry> {
+    this.ramKb = ramKb;
+    this.dramTotalBytes = ramKb * 1024;
+    awe32Storage.setRamKb(ramKb);
+
+    if (!this.workletNode || !this.isWorkletReady) {
+      this.onDramTelemetryCallback?.(this.getDramTelemetry());
+      return this.getDramTelemetry();
+    }
+
+    const requestId = ++this.requestSeq;
+    return new Promise<Awe32DramTelemetry>((resolve, reject) => {
+      this.pendingHardwareRequests.set(requestId, { resolve, reject });
+      this.workletNode!.port.postMessage({
+        type: 'SET_RAM_KB',
+        requestId,
+        ramKb
+      });
+    });
+  }
+
+  public async exportSf2(options?: {
+    bankName?: string;
+    bakeRom?: boolean;
+    awe32Modulators?: boolean;
+  }): Promise<ArrayBuffer> {
+    if (!this.workletNode || !this.isWorkletReady || !this.isLoaded) {
+      throw new Error('AWE32 engine must be initialized with a ROM and bank chain before exporting SF2.');
+    }
+
+    const requestId = ++this.requestSeq;
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      this.pendingSf2ExportRequests.set(requestId, { resolve, reject });
+      this.workletNode!.port.postMessage({
+        type: 'EXPORT_SF2',
+        requestId,
+        bankName: options?.bankName ?? 'WadNexus AWE32 Export',
+        bakeRom: options?.bakeRom ?? true,
+        awe32Modulators: options?.awe32Modulators ?? true
+      });
     });
   }
 
@@ -446,50 +628,53 @@ export class Awe32Synth {
     }
 
     const runLoad = async (): Promise<boolean> => {
-      const activeData = await awe32Storage.getActiveBuffers();
+      const activeData = await awe32Storage.getActiveChainBuffers();
       if (!activeData) {
         this.isLoaded = false;
-        this.activeBankMeta = null;
-        this.overlayBankMeta = null;
+        this.activeChainMeta = [];
+        this.loadedChainSignature = '';
         return false;
       }
 
-      const nextOverlayId = activeData.overlayBank?.id ?? null;
-      const curOverlayId = this.overlayBankMeta?.id ?? null;
+      const nextSignature = JSON.stringify({
+        driverVariant: activeData.driverVariant,
+        ramKb: activeData.ramKb,
+        chain: activeData.chain.map(c => ({
+          bankId: c.bankId,
+          midiBank: c.midiBank,
+          samplesInRom: c.samplesInRom
+        }))
+      });
 
       if (
         !forceReload &&
         this.isLoaded &&
         this.isWorkletReady &&
-        this.activeBankMeta?.id === activeData.bank.id &&
-        curOverlayId === nextOverlayId
+        this.loadedChainSignature === nextSignature
       ) {
         return true;
       }
 
-      this.activeBankMeta = {
-        id: activeData.bank.id,
-        name: activeData.bank.name,
-        size: activeData.bank.size,
-        samplesInRom: activeData.bank.samplesInRom,
-        driverVariant: activeData.bank.driverVariant
-      };
-
-      this.overlayBankMeta = activeData.overlayBank
-        ? {
-            id: activeData.overlayBank.id,
-            name: activeData.overlayBank.name,
-            size: activeData.overlayBank.size,
-            samplesInRom: activeData.overlayBank.samplesInRom,
-            driverVariant: activeData.overlayBank.driverVariant
-          }
-        : null;
+      this.driverVariant = activeData.driverVariant;
+      this.ramKb = activeData.ramKb;
+      this.activeChainMeta = activeData.chain.map((item) => ({
+        uid: item.uid,
+        bankId: item.bankId,
+        name: item.name,
+        size: item.size,
+        samplesInRom: item.samplesInRom,
+        driverVariant: item.driverVariant,
+        midiBank: item.midiBank
+      }));
 
       await this.ensureWorkletPipeline(
         activeData.romBuffer,
-        activeData.bank,
-        activeData.overlayBank
+        activeData.chain,
+        activeData.driverVariant,
+        activeData.ramKb
       );
+
+      this.loadedChainSignature = nextSignature;
       this.isLoaded = true;
       return true;
     };
@@ -506,8 +691,9 @@ export class Awe32Synth {
 
   private async ensureWorkletPipeline(
     romBuffer: ArrayBuffer,
-    bank: StoredAwe32Bank,
-    overlayBank: StoredAwe32Bank | null
+    chain: ResolvedAwe32ChainItem[],
+    driverVariant: Awe32DriverVariant,
+    ramKb: Awe32RamKb
   ): Promise<void> {
     if (!this.audioCtx || !this.workletNode) {
       this.teardownAudioPipeline();
@@ -577,16 +763,18 @@ export class Awe32Synth {
 
     const wasmBinary = (await this.getWasmBinary()).slice(0);
     const romCopy = romBuffer.slice(0);
-    const bankCopy = bank.buffer.slice(0);
-    const overlayCopy = overlayBank ? overlayBank.buffer.slice(0) : null;
+    const transferList: Transferable[] = [wasmBinary, romCopy];
 
-    const needsDram = !bank.samplesInRom || Boolean(overlayBank && !overlayBank.samplesInRom);
-    const ramKb = needsDram ? 28672 : 2048;
-
-    const transferList: Transferable[] = [wasmBinary, romCopy, bankCopy];
-    if (overlayCopy) {
-      transferList.push(overlayCopy);
-    }
+    const serializedChain = chain.map(item => {
+      const bufCopy = item.buffer.slice(0);
+      transferList.push(bufCopy);
+      return {
+        buffer: bufCopy,
+        fileName: item.name,
+        samplesInRom: item.samplesInRom,
+        midiBank: item.midiBank
+      };
+    });
 
     await new Promise<void>((resolve, reject) => {
       node.port.onmessage = (event: MessageEvent<WorkletOutboundMessage>) => {
@@ -595,7 +783,35 @@ export class Awe32Synth {
 
         if (msg.type === 'READY') {
           this.isWorkletReady = true;
+          if (typeof msg.dramUsedBytes === 'number' && typeof msg.dramTotalBytes === 'number') {
+            this.dramUsedBytes = msg.dramUsedBytes;
+            this.dramTotalBytes = msg.dramTotalBytes;
+            this.onDramTelemetryCallback?.(this.getDramTelemetry());
+          }
           resolve();
+        } else if (msg.type === 'HARDWARE_STATE') {
+          if (typeof msg.dramUsedBytes === 'number' && typeof msg.dramTotalBytes === 'number') {
+            this.dramUsedBytes = msg.dramUsedBytes;
+            this.dramTotalBytes = msg.dramTotalBytes;
+            this.onDramTelemetryCallback?.(this.getDramTelemetry());
+          }
+          if (typeof msg.requestId === 'number') {
+            const pending = this.pendingHardwareRequests.get(msg.requestId);
+            if (pending) {
+              this.pendingHardwareRequests.delete(msg.requestId);
+              pending.resolve(this.getDramTelemetry());
+            }
+          }
+        } else if (msg.type === 'SF2_EXPORTED' && typeof msg.requestId === 'number') {
+          const pending = this.pendingSf2ExportRequests.get(msg.requestId);
+          if (pending) {
+            this.pendingSf2ExportRequests.delete(msg.requestId);
+            if (msg.sf2Buffer) {
+              pending.resolve(msg.sf2Buffer);
+            } else {
+              pending.reject(new Error(msg.error || 'Failed to export SF2 in WASM bridge.'));
+            }
+          }
         } else if (msg.type === 'XMI_CONVERTED' && typeof msg.requestId === 'number') {
           const pending = this.pendingXmiRequests.get(msg.requestId);
           if (pending) {
@@ -625,16 +841,13 @@ export class Awe32Synth {
           type: 'INIT',
           wasmBinary,
           romBuffer: romCopy,
-          bankBuffer: bankCopy,
-          bankFileName: bank.name,
-          samplesInRom: bank.samplesInRom,
-          overlayBankBuffer: overlayCopy,
-          overlayBankFileName: overlayBank?.name ?? null,
-          overlaySamplesInRom: overlayBank?.samplesInRom ?? false,
-          driverVariant: bank.driverVariant,
+          bankChain: serializedChain,
+          driverVariant,
           ramKb,
           reverbPreset: this.reverbPreset,
-          chorusPreset: this.chorusPreset
+          chorusPreset: this.chorusPreset,
+          eqBass: this.eqBass,
+          eqTreble: this.eqTreble
         },
         transferList
       );
@@ -657,7 +870,7 @@ export class Awe32Synth {
       return Promise.reject(new Error('AWE32 AudioWorklet is not ready to convert XMI.'));
     }
 
-    const requestId = ++this.xmiRequestSeq;
+    const requestId = ++this.requestSeq;
     const copy = xmiBuffer.slice(0);
 
     return new Promise<ArrayBuffer>((resolve, reject) => {

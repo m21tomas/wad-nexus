@@ -1,34 +1,55 @@
 /**
  * @file Awe32ControlPanel.tsx
- * @brief Interactive EMU8000 DSP (Reverb / Chorus / Equalizer) and SoundFont / MDI
- *        bank layering panel for the Sound Blaster AWE32 synthesizer.
+ * @brief Interactive EMU8000 DSP (Reverb / Chorus / 2-Band EQ), SIMM DRAM / driver selector,
+ *        direct Base Bank selector + layered SoundFont chain manager (OVR / @1..@127),
+ *        and SF2 exporter for the Sound Blaster AWE32 synthesizer.
  */
 
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
     AWE32_REVERB_PRESETS,
-    AWE32_CHORUS_PRESETS
+    AWE32_CHORUS_PRESETS,
+    AWE32_DRIVER_FAMILIES,
+    AWE32_RAM_OPTIONS,
+    type Awe32DramTelemetry
 } from '../../services/synths/Awe32Synth';
-import type { StoredAwe32Bank } from '../../services/storage/Awe32Storage';
+import type {
+    Awe32BankChainEntry,
+    Awe32DriverVariant,
+    Awe32RamKb,
+    StoredAwe32Bank
+} from '../../services/storage/Awe32Storage';
 import './Awe32ControlPanel.css';
 
 interface Awe32ControlPanelProps {
     isEngineReady: boolean;
     isLoading: boolean;
+    isExportingSf2?: boolean;
     romName: string | null;
     banks: Omit<StoredAwe32Bank, 'buffer'>[];
-    activeBankId: string | null;
-    overlayBankId: string | null;
+    bankChain: Awe32BankChainEntry[];
+    driverVariant: Awe32DriverVariant;
+    ramKb: Awe32RamKb;
+    dramTelemetry: Awe32DramTelemetry;
     errorMessage?: string | null;
     reverbPreset: number;
     chorusPreset: number;
-    equalizerEnabled: boolean;
+    eqBass: number;
+    eqTreble: number;
     onReverbChange: (presetId: number) => void;
     onChorusChange: (presetId: number) => void;
-    onEqualizerToggle: () => void;
-    onBankSelect: (bankId: string) => void;
-    onOverlayBankSelect: (bankId: string | null) => void;
+    onEqLevelsChange: (bass: number, treble: number) => void;
+    onDriverVariantChange: (variant: Awe32DriverVariant) => void;
+    onRamKbChange: (ramKb: Awe32RamKb) => void;
+    onBaseBankChange: (bankId: string) => void;
+    onAddBankToChain: (bankId: string) => void;
+    onRemoveBankFromChain: (uid: string) => void;
+    onMoveBankInChain: (uid: string, direction: 'up' | 'down') => void;
+    onChainEntryMidiBankChange: (uid: string, midiBank: number) => void;
+    onChainEntryRomModeToggle: (uid: string, nextSamplesInRom: boolean) => void;
+    onDeleteStoredBank: (bankId: string) => void;
     onAddMoreFiles: (files: FileList | File[]) => void;
+    onExportSf2: () => void;
     xmiSequenceCount?: number;
     xmiSequenceIndex?: number;
     xmiSequenceTitle?: string;
@@ -38,23 +59,37 @@ interface Awe32ControlPanelProps {
     onToggleXmiTriggers?: () => void;
 }
 
+const MIDI_BANK_SLOTS = Array.from({ length: 127 }, (_, i) => i + 1);
+
 export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
     isEngineReady,
     isLoading,
+    isExportingSf2 = false,
     romName,
     banks,
-    activeBankId,
-    overlayBankId,
+    bankChain,
+    driverVariant,
+    ramKb,
+    dramTelemetry,
     errorMessage,
     reverbPreset,
     chorusPreset,
-    equalizerEnabled,
+    eqBass,
+    eqTreble,
     onReverbChange,
     onChorusChange,
-    onEqualizerToggle,
-    onBankSelect,
-    onOverlayBankSelect,
+    onEqLevelsChange,
+    onDriverVariantChange,
+    onRamKbChange,
+    onBaseBankChange,
+    onAddBankToChain,
+    onRemoveBankFromChain,
+    onMoveBankInChain,
+    onChainEntryMidiBankChange,
+    onChainEntryRomModeToggle,
+    onDeleteStoredBank,
     onAddMoreFiles,
+    onExportSf2,
     xmiSequenceCount = 1,
     xmiSequenceIndex = 0,
     xmiSequenceTitle = '',
@@ -64,10 +99,8 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
     onToggleXmiTriggers
 }) => {
     const addFileInputRef = useRef<HTMLInputElement | null>(null);
+    const [selectedLayerBankId, setSelectedLayerBankId] = useState<string>('');
 
-    const activeBank = banks.find(b => b.id === activeBankId) ?? banks[0] ?? null;
-    const overlayBank = banks.find(b => b.id === overlayBankId && b.id !== activeBank?.id) ?? null;
-    const overlayCandidates = banks.filter(b => b.id !== activeBank?.id);
     const isDisabled = !isEngineReady || isLoading;
 
     const cycleReverb = (delta: number) => {
@@ -87,19 +120,38 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
         return `${Math.round(bytes / 1024)} KB`;
     };
 
-    const driverModeLabel = activeBank?.driverVariant === 1
-        ? 'DOS MILES (SBAWE32.MDI)'
-        : 'WIN95 VXD (SBAWE.VXD)';
+    const formatEqDb = (level: number): string => {
+        const db = (level - 5) * 2;
+        if (db === 0) return `${level} (0dB)`;
+        return db > 0 ? `${level} (+${db}dB)` : `${level} (${db}dB)`;
+    };
 
-    const memoryModeLabel = overlayBank
-        ? `1 MB ROM + DRAM LAYER (${formatSize(overlayBank.size)})`
-        : activeBank?.samplesInRom
-            ? '1 MB WAVE ROM + 2 MB DRAM'
-            : `28 MB ONBOARD DRAM (${activeBank ? formatSize(activeBank.size) : '--'})`;
+    const usedBytes = dramTelemetry.dramUsedBytes;
+    const totalBytes = dramTelemetry.dramTotalBytes || ramKb * 1024;
+    const isDramOverflow = usedBytes > totalBytes;
+    const fillPercent = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
+
+    const baseEntry = bankChain[0] ?? null;
+    const baseBankMeta = baseEntry ? (banks.find(b => b.id === baseEntry.bankId) ?? null) : null;
+    const baseEffectiveSamplesInRom = baseEntry && baseBankMeta
+        ? (typeof baseEntry.samplesInRomOverride === 'boolean'
+            ? baseEntry.samplesInRomOverride
+            : baseBankMeta.samplesInRom)
+        : false;
+
+    const layerEntries = bankChain.slice(1);
+
+    const defaultLayerCandidate =
+        banks.find(b => b.id !== baseEntry?.bankId)?.id ?? banks[0]?.id ?? '';
+    const effectiveLayerBankId = banks.some(b => b.id === selectedLayerBankId)
+        ? selectedLayerBankId
+        : defaultLayerCandidate;
+
+    const isEqFlat = eqBass === 5 && eqTreble === 5;
 
     return (
         <div className="awe32-hardware-panel">
-            {/* LEFT: EMU8000 HARDWARE & MEMORY TELEMETRY */}
+            {/* LEFT: EMU8000 HARDWARE, SIMM DRAM & DRIVER TELEMETRY */}
             <div className="awe32-panel-chip-info">
                 <div className="awe32-chip-badge-row">
                     <span className="awe32-chip-badge">CREATIVE EMU8000</span>
@@ -109,22 +161,72 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                 <div className="awe32-telemetry-grid">
                     <div className="awe32-telemetry-row">
                         <span className="awe32-telemetry-key">WAVE ROM:</span>
-                        <span className="awe32-telemetry-val">
-                            {romName ? `${romName} (1 MB)` : 'LOADED (1 MB)'}
+                        <span className="awe32-telemetry-val" title={romName ?? '1 MB EMU8000 Wave ROM'}>
+                            {romName ? `${romName}` : '1 MB ROM'}
                         </span>
                     </div>
+
                     <div className="awe32-telemetry-row">
-                        <span className="awe32-telemetry-key">MEMORY:</span>
-                        <span className="awe32-telemetry-val is-amber">{memoryModeLabel}</span>
+                        <span className="awe32-telemetry-key">DRAM USED:</span>
+                        <span
+                            className={`awe32-telemetry-val ${isDramOverflow ? 'is-danger' : usedBytes > 0 ? 'is-amber' : ''
+                                }`}
+                            title={
+                                isDramOverflow
+                                    ? 'Loaded SoundFont samples exceed the selected onboard SIMM DRAM capacity!'
+                                    : `${usedBytes.toLocaleString()} / ${totalBytes.toLocaleString()} bytes`
+                            }
+                        >
+                            {formatSize(usedBytes)} / {formatSize(totalBytes)}
+                            {isDramOverflow ? ' !' : ''}
+                        </span>
                     </div>
+
+                    <div className="awe32-dram-bar-track" title={`DRAM Usage: ${fillPercent}%`}>
+                        <div
+                            className={`awe32-dram-bar-fill ${isDramOverflow ? 'is-overflow' : fillPercent > 80 ? 'is-warning' : ''
+                                }`}
+                            style={{ width: `${fillPercent}%` }}
+                        />
+                    </div>
+
+                    <div className="awe32-telemetry-row">
+                        <span className="awe32-telemetry-key">SIMM RAM:</span>
+                        <select
+                            className="awe32-hw-mini-select"
+                            value={ramKb}
+                            disabled={isDisabled}
+                            onChange={e => onRamKbChange(Number(e.target.value) as Awe32RamKb)}
+                            aria-label="Onboard SIMM DRAM Capacity"
+                        >
+                            {AWE32_RAM_OPTIONS.map(opt => (
+                                <option key={opt.kb} value={opt.kb}>
+                                    {opt.label}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
                     <div className="awe32-telemetry-row">
                         <span className="awe32-telemetry-key">DRIVER:</span>
-                        <span className="awe32-telemetry-val">{driverModeLabel}</span>
+                        <select
+                            className="awe32-hw-mini-select"
+                            value={driverVariant}
+                            disabled={isDisabled}
+                            onChange={e => onDriverVariantChange(Number(e.target.value) as Awe32DriverVariant)}
+                            aria-label="Emulated Creative AWE32 Driver Family"
+                        >
+                            {AWE32_DRIVER_FAMILIES.map(drv => (
+                                <option key={drv.id} value={drv.id}>
+                                    {drv.label}
+                                </option>
+                            ))}
+                        </select>
                     </div>
                 </div>
             </div>
 
-            {/* CENTER: EMU8000 DSP REVERB & CHORUS MATRIX */}
+            {/* CENTER: EMU8000 DSP REVERB, CHORUS & 2-BAND HARDWARE EQ */}
             <div className="awe32-panel-dsp">
                 <div className="awe32-dsp-block">
                     <div className="awe32-dsp-header">
@@ -217,70 +319,299 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                         </select>
                     </div>
                 </div>
+
+                <div className="awe32-eq-box">
+                    <div className="awe32-dsp-header">
+                        <span className="awe32-silk-label">EMU8000 HARDWARE EQ</span>
+                        <button
+                            type="button"
+                            className="awe32-eq-preset-btn"
+                            disabled={isDisabled}
+                            onClick={() => onEqLevelsChange(isEqFlat ? 7 : 5, isEqFlat ? 7 : 5)}
+                            title={
+                                isEqFlat
+                                    ? 'Restore Creative default EQ boost (7 / 7)'
+                                    : 'Set EMU8000 EQ to flat 0 dB response (5 / 5)'
+                            }
+                        >
+                            {isEqFlat ? 'DEF 7/7' : 'FLAT 5/5'}
+                        </button>
+                    </div>
+
+                    <div className="awe32-eq-sliders">
+                        <label className="awe32-eq-slider-row">
+                            <span className="awe32-eq-band-name">BASS</span>
+                            <input
+                                type="range"
+                                className="awe32-eq-range"
+                                min={0}
+                                max={11}
+                                step={1}
+                                value={eqBass}
+                                disabled={isDisabled}
+                                onChange={e => onEqLevelsChange(Number(e.target.value), eqTreble)}
+                            />
+                            <span className="awe32-eq-band-val">{formatEqDb(eqBass)}</span>
+                        </label>
+
+                        <label className="awe32-eq-slider-row">
+                            <span className="awe32-eq-band-name">TREBLE</span>
+                            <input
+                                type="range"
+                                className="awe32-eq-range"
+                                min={0}
+                                max={11}
+                                step={1}
+                                value={eqTreble}
+                                disabled={isDisabled}
+                                onChange={e => onEqLevelsChange(eqBass, Number(e.target.value))}
+                            />
+                            <span className="awe32-eq-band-val">{formatEqDb(eqTreble)}</span>
+                        </label>
+                    </div>
+                </div>
             </div>
 
-            {/* RIGHT: SOUNDFONT BANK SELECTOR, LAYER OVERLAY & 2-BAND EQUALIZER */}
+            {/* RIGHT: DIRECT BASE BANK SELECTOR + LAYERED SOUNDFONT CHAIN */}
             <div className="awe32-panel-bank-eq">
                 <div className="awe32-dsp-block">
                     <div className="awe32-bank-header">
-                        <span className="awe32-silk-label">BASE BANK (GM / MDI)</span>
+                        <span className="awe32-silk-label">BASE BANK</span>
+                            <div className="awe32-bank-actions">
+                                <button
+                                    type="button"
+                                    className="awe32-add-bank-btn"
+                                    disabled={isLoading}
+                                    onClick={() => addFileInputRef.current?.click()}
+                                    title="Import .SF2, .SBK, .MDI or .ZIP SoundFont banks into browser storage"
+                                >
+                                    + IMPORT SF2
+                                </button>
+
+                                <button
+                                    type="button"
+                                    className="awe32-add-bank-btn"
+                                    disabled={isDisabled || isExportingSf2 || bankChain.length === 0}
+                                    onClick={onExportSf2}
+                                    title={
+                                        bankChain.length > 1
+                                            ? `Merge ${bankChain.length} chained banks and 1 MB Wave ROM into a standalone .SF2 file`
+                                            : 'Bake 1 MB Wave ROM and active bank into a standalone .SF2 file'
+                                    }
+                                >
+                                    {isExportingSf2 ? 'EXPORTING...' : 'EXPORT SF2'}
+                                </button>
+                            </div>
+                            <input
+                                ref={addFileInputRef}
+                                type="file"
+                                multiple
+                                hidden
+                                onChange={e => {
+                                    if (e.target.files && e.target.files.length > 0) {
+                                        onAddMoreFiles(Array.from(e.target.files));
+                                        e.target.value = '';
+                                    }
+                                }}
+                            />
+                    </div>
+
+                    <div className="awe32-base-bank-row">
+                        <select
+                            className="awe32-bank-select is-primary"
+                            value={baseEntry?.bankId ?? ''}
+                            disabled={isDisabled || banks.length === 0}
+                            onChange={e => onBaseBankChange(e.target.value)}
+                            aria-label="Primary Base SoundFont or Driver Bank"
+                        >
+                            {banks.map(b => (
+                                <option key={b.id} value={b.id}>
+                                    {b.name} ({formatSize(b.size)})
+                                </option>
+                            ))}
+                        </select>
+
+                        {baseEntry && (
+                            <>
+                                <select
+                                    className="awe32-chain-slot-select"
+                                    value={baseEntry.midiBank}
+                                    disabled={isDisabled}
+                                    onChange={e =>
+                                        onChainEntryMidiBankChange(baseEntry.uid, Number(e.target.value))
+                                    }
+                                    title="OVR = Bank 0 default, @1..@127 = Dedicated MIDI CC 0 Bank Select slot"
+                                >
+                                    <option value={-1}>OVR</option>
+                                    {MIDI_BANK_SLOTS.map(slot => (
+                                        <option key={slot} value={slot}>
+                                            @{slot}
+                                        </option>
+                                    ))}
+                                </select>
+
+                                <button
+                                    type="button"
+                                    className={`awe32-chain-rom-btn ${baseEffectiveSamplesInRom ? 'is-rom' : ''}`}
+                                    disabled={isDisabled}
+                                    onClick={() =>
+                                        onChainEntryRomModeToggle(baseEntry.uid, !baseEffectiveSamplesInRom)
+                                    }
+                                    title={
+                                        baseEffectiveSamplesInRom
+                                            ? 'ROM mode: Bank references 1 MB Wave ROM samples (--rombank)'
+                                            : 'DRAM mode: Bank uploads custom PCM samples into onboard SIMM DRAM'
+                                    }
+                                >
+                                    {baseEffectiveSamplesInRom ? 'ROM' : 'DRAM'}
+                                </button>
+
+                                {banks.length > 1 && (
+                                    <button
+                                        type="button"
+                                        className="awe32-chain-mini-btn is-danger"
+                                        disabled={isDisabled}
+                                        onClick={() => onDeleteStoredBank(baseEntry.bankId)}
+                                        title="Delete this SoundFont file from browser IndexedDB storage"
+                                    >
+                                        DEL
+                                    </button>
+                                )}
+                            </>
+                        )}
+                    </div>
+                </div>
+
+                {/* ADDITIONAL LAYERED BANKS (SLOTS 2..N) */}
+                <div className="awe32-dsp-block">
+                    <div className="awe32-bank-header">
+                        <span className="awe32-silk-label">
+                            LAYERED BANKS ({layerEntries.length})
+                        </span>
+                    </div>
+
+                    {layerEntries.length > 0 && (
+                        <div className="awe32-chain-list" role="list" aria-label="Layered SoundFont Banks">
+                            {layerEntries.map((entry, idx) => {
+                                const bankMeta = banks.find(b => b.id === entry.bankId);
+                                if (!bankMeta) return null;
+
+                                const effectiveSamplesInRom =
+                                    typeof entry.samplesInRomOverride === 'boolean'
+                                        ? entry.samplesInRomOverride
+                                        : bankMeta.samplesInRom;
+
+                                return (
+                                    <div key={entry.uid} className="awe32-chain-item" role="listitem">
+                                        <div className="awe32-chain-order-btns">
+                                            <button
+                                                type="button"
+                                                className="awe32-chain-mini-btn"
+                                                disabled={isDisabled}
+                                                onClick={() => onMoveBankInChain(entry.uid, 'up')}
+                                                title={
+                                                    idx === 0
+                                                        ? 'Promote to Base Bank (Slot 1)'
+                                                        : 'Move earlier in load order'
+                                                }
+                                            >
+                                                ▲
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="awe32-chain-mini-btn"
+                                                disabled={isDisabled || idx === layerEntries.length - 1}
+                                                onClick={() => onMoveBankInChain(entry.uid, 'down')}
+                                                title="Move later in load order (higher override priority)"
+                                            >
+                                                ▼
+                                            </button>
+                                        </div>
+
+                                        <span
+                                            className="awe32-chain-name"
+                                            title={`${idx + 2}. ${bankMeta.name} (${formatSize(bankMeta.size)})`}
+                                        >
+                                            {idx + 2}. {bankMeta.name}
+                                        </span>
+
+                                        <select
+                                            className="awe32-chain-slot-select"
+                                            value={entry.midiBank}
+                                            disabled={isDisabled}
+                                            onChange={e =>
+                                                onChainEntryMidiBankChange(entry.uid, Number(e.target.value))
+                                            }
+                                            title="OVR = Bank 0 override, @1..@127 = Dedicated MIDI CC 0 Bank Select slot"
+                                        >
+                                            <option value={-1}>OVR</option>
+                                            {MIDI_BANK_SLOTS.map(slot => (
+                                                <option key={slot} value={slot}>
+                                                    @{slot}
+                                                </option>
+                                            ))}
+                                        </select>
+
+                                        <button
+                                            type="button"
+                                            className={`awe32-chain-rom-btn ${effectiveSamplesInRom ? 'is-rom' : ''}`}
+                                            disabled={isDisabled}
+                                            onClick={() =>
+                                                onChainEntryRomModeToggle(entry.uid, !effectiveSamplesInRom)
+                                            }
+                                            title={
+                                                effectiveSamplesInRom
+                                                    ? 'ROM mode: Bank references 1 MB Wave ROM samples (--rombank)'
+                                                    : 'DRAM mode: Bank uploads custom PCM samples into onboard SIMM DRAM'
+                                            }
+                                        >
+                                            {effectiveSamplesInRom ? 'ROM' : 'DRAM'}
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            className="awe32-chain-mini-btn is-danger"
+                                            disabled={isDisabled}
+                                            onClick={() => onRemoveBankFromChain(entry.uid)}
+                                            title="Remove layer from active chain"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+
+                    <div className="awe32-chain-add-row">
+                        <select
+                            className="awe32-bank-select"
+                            value={effectiveLayerBankId}
+                            disabled={isDisabled || banks.length === 0}
+                            onChange={e => setSelectedLayerBankId(e.target.value)}
+                            aria-label="Select SoundFont to Layer"
+                        >
+                            {banks.map(b => (
+                                <option key={b.id} value={b.id}>
+                                    + {b.name} ({formatSize(b.size)})
+                                </option>
+                            ))}
+                        </select>
+
                         <button
                             type="button"
                             className="awe32-add-bank-btn"
-                            disabled={isLoading}
-                            onClick={() => addFileInputRef.current?.click()}
-                            title="Import additional .SF2, .SBK, .MDI or .ZIP SoundFont banks"
-                        >
-                            + ADD SF2
-                        </button>
-                        <input
-                            ref={addFileInputRef}
-                            type="file"
-                            multiple
-                            hidden
-                            onChange={e => {
-                                if (e.target.files && e.target.files.length > 0) {
-                                    onAddMoreFiles(Array.from(e.target.files));
-                                    e.target.value = '';
+                            disabled={isDisabled || !effectiveLayerBankId}
+                            onClick={() => {
+                                if (effectiveLayerBankId) {
+                                    onAddBankToChain(effectiveLayerBankId);
                                 }
                             }}
-                        />
+                            title="Layer selected SoundFont bank on top of the Base Bank"
+                        >
+                            + CHAIN
+                        </button>
                     </div>
-
-                    <select
-                        className="awe32-bank-select"
-                        value={activeBank?.id ?? ''}
-                        disabled={isDisabled || banks.length === 0}
-                        onChange={e => onBankSelect(e.target.value)}
-                        aria-label="Base SoundFont or Driver Bank"
-                    >
-                        {banks.map(b => (
-                            <option key={b.id} value={b.id}>
-                                {b.name} ({formatSize(b.size)})
-                            </option>
-                        ))}
-                    </select>
-                </div>
-
-                <div className="awe32-dsp-block" style={{ marginTop: '6px' }}>
-                    <div className="awe32-bank-header">
-                        <span className="awe32-silk-label">DRAM LAYER (OVERLAY)</span>
-                    </div>
-
-                    <select
-                        className="awe32-bank-select"
-                        value={overlayBank?.id ?? ''}
-                        disabled={isDisabled || overlayCandidates.length === 0}
-                        onChange={e => onOverlayBankSelect(e.target.value || null)}
-                        aria-label="Layered SoundFont Overlay Bank"
-                    >
-                        <option value="">None (Base Bank Only)</option>
-                        {overlayCandidates.map(b => (
-                            <option key={b.id} value={b.id}>
-                                + {b.name} ({formatSize(b.size)})
-                            </option>
-                        ))}
-                    </select>
                 </div>
 
                 {errorMessage && (
@@ -288,24 +619,8 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                         {errorMessage.startsWith('ERROR:') ? errorMessage : `ERROR: ${errorMessage}`}
                     </div>
                 )}
-
-                <div className="awe32-eq-row">
-                    <button
-                        type="button"
-                        className={`awe32-eq-toggle-btn ${equalizerEnabled ? 'is-active' : ''}`}
-                        disabled={isDisabled}
-                        onClick={onEqualizerToggle}
-                        title="Toggle EMU8000 Hardware Bass/Treble Equalizer"
-                    >
-                        <span className="awe32-eq-led" aria-hidden="true" />
-                        <span>EMU8K EQ: {equalizerEnabled ? 'ON' : 'OFF'}</span>
-                    </button>
-
-                    <span className="awe32-volume-mini">
-                        DAC: 44.1 kHz
-                    </span>
-                </div>
             </div>
+
             {(xmiSequenceCount > 1 || hasXmiTriggers) && (
                 <div className="awe32-xmi-subpanel">
                     {xmiSequenceCount > 1 && (
@@ -354,13 +669,12 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                             <span className="awe32-silk-label">MILES LAYERS</span>
                             <button
                                 type="button"
-                                className={`awe32-eq-toggle-btn ${!muteXmiTriggers ? 'is-active' : ''}`}
+                                className={`awe32-chain-rom-btn ${!muteXmiTriggers ? 'is-rom' : ''}`}
                                 disabled={isDisabled}
                                 onClick={() => onToggleXmiTriggers?.()}
                                 title="Toggle Miles XMIDI CC 119 dynamic layer triggers"
                             >
-                                <span className="awe32-eq-led" aria-hidden="true" />
-                                <span>CC 119: {muteXmiTriggers ? 'MUTED' : 'ON'}</span>
+                                CC 119: {muteXmiTriggers ? 'MUTED' : 'ON'}
                             </button>
                         </div>
                     )}

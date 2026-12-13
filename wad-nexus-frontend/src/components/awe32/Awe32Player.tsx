@@ -4,8 +4,13 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { awe32Synth } from '../../services/synths/Awe32Synth';
-import { awe32Storage, type Awe32InventoryStatus } from '../../services/storage/Awe32Storage';
+import { awe32Synth, type Awe32DramTelemetry } from '../../services/synths/Awe32Synth';
+import {
+    awe32Storage,
+    type Awe32DriverVariant,
+    type Awe32InventoryStatus,
+    type Awe32RamKb
+} from '../../services/storage/Awe32Storage';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
 import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import { Awe32RomDropzone } from './Awe32RomDropzone';
@@ -31,6 +36,20 @@ interface Awe32PlayerProps {
 const STORAGE_REVERB_KEY = 'wadnexus_awe32_reverb';
 const STORAGE_CHORUS_KEY = 'wadnexus_awe32_chorus';
 const STORAGE_EQ_KEY = 'wadnexus_awe32_eq';
+const STORAGE_EQ_BASS_KEY = 'wadnexus_awe32_eq_bass';
+const STORAGE_EQ_TREBLE_KEY = 'wadnexus_awe32_eq_treble';
+
+function readInitialEqLevel(key: string): number {
+    const savedLevel = localStorage.getItem(key);
+    if (savedLevel !== null) {
+        const parsed = Number(savedLevel);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 11) {
+            return Math.round(parsed);
+        }
+    }
+    const legacyEnabled = localStorage.getItem(STORAGE_EQ_KEY);
+    return legacyEnabled === '0' ? 5 : 7;
+}
 
 export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     fileUrl,
@@ -56,10 +75,19 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
 
     const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
     const [isLoadingFiles, setIsLoadingFiles] = useState<boolean>(true);
+    const [isExportingSf2, setIsExportingSf2] = useState<boolean>(false);
     const [inventory, setInventory] = useState<Awe32InventoryStatus | null>(null);
     const [bootError, setBootError] = useState<string | null>(null);
     const [midiMode, setMidiMode] = useState<MidiPlaybackMode>('GENERAL MIDI (GM)');
     const [statusText, setStatusText] = useState<string>('SOUND BLASTER AWE32 READY');
+
+    const [driverVariant, setDriverVariant] = useState<Awe32DriverVariant>(() =>
+        awe32Storage.getDriverVariant()
+    );
+    const [ramKb, setRamKb] = useState<Awe32RamKb>(() => awe32Storage.getRamKb());
+    const [dramTelemetry, setDramTelemetry] = useState<Awe32DramTelemetry>(() =>
+        awe32Synth.getDramTelemetry()
+    );
 
     const [reverbPreset, setReverbPreset] = useState<number>(() => {
         const saved = localStorage.getItem(STORAGE_REVERB_KEY);
@@ -73,10 +101,8 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         return Number.isFinite(parsed) && parsed >= 0 && parsed <= 7 ? parsed : 2;
     });
 
-    const [equalizerEnabled, setEqualizerEnabled] = useState<boolean>(() => {
-        const saved = localStorage.getItem(STORAGE_EQ_KEY);
-        return saved === null ? true : saved === '1';
-    });
+    const [eqBass, setEqBass] = useState<number>(() => readInitialEqLevel(STORAGE_EQ_BASS_KEY));
+    const [eqTreble, setEqTreble] = useState<number>(() => readInitialEqLevel(STORAGE_EQ_TREBLE_KEY));
 
     const uiTimerRef = useRef<number | null>(null);
     const lastDisplayedSecondRef = useRef<number>(-1);
@@ -105,9 +131,21 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         awe32Synth.setEffects({
             reverbPreset,
             chorusPreset,
-            equalizer: equalizerEnabled
+            eqBass,
+            eqTreble
         });
-    }, [reverbPreset, chorusPreset, equalizerEnabled]);
+    }, [reverbPreset, chorusPreset, eqBass, eqTreble]);
+
+    useEffect(() => {
+        awe32Synth.setOnDramTelemetry((telemetry) => {
+            if (isMountedRef.current) {
+                setDramTelemetry(telemetry);
+            }
+        });
+        return () => {
+            awe32Synth.setOnDramTelemetry(null);
+        };
+    }, []);
 
     const stopUiTimer = useCallback(() => {
         if (uiTimerRef.current) {
@@ -150,6 +188,8 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
             const currentInventory = await awe32Storage.getInventoryStatus();
             if (!isMountedRef.current) return;
             setInventory(currentInventory);
+            setDriverVariant(currentInventory.driverVariant);
+            setRamKb(currentInventory.ramKb);
 
             if (!currentInventory.isReady) {
                 setIsEngineReady(false);
@@ -169,15 +209,17 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
             awe32Synth.setEffects({
                 reverbPreset,
                 chorusPreset,
-                equalizer: equalizerEnabled
+                eqBass,
+                eqTreble
             });
 
-            const activeBank = awe32Synth.getActiveBankMeta();
-            const overlayBank = awe32Synth.getOverlayBankMeta();
-            const bankLabel = activeBank
-                ? overlayBank
-                    ? `${activeBank.name} + ${overlayBank.name}`
-                    : activeBank.name
+            setDramTelemetry(awe32Synth.getDramTelemetry());
+
+            const chainMeta = awe32Synth.getActiveChainMeta();
+            const bankLabel = chainMeta.length > 0
+                ? chainMeta
+                    .map(item => (item.midiBank >= 0 ? `${item.name}@${item.midiBank}` : item.name))
+                    .join(' + ')
                 : null;
 
             setIsEngineReady(true);
@@ -197,7 +239,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                 setIsLoadingFiles(false);
             }
         }
-    }, [reverbPreset, chorusPreset, equalizerEnabled]);
+    }, [reverbPreset, chorusPreset, eqBass, eqTreble]);
 
     const startPlayback = useCallback(async (
         initialSeekSeconds = 0,
@@ -337,6 +379,27 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         xmiState
     ]);
 
+    const reloadChainPreservingPlayback = useCallback(async () => {
+        const wasPlaying = playbackState.activeEngine === 'awe32' && playbackState.isPlaying;
+        const wasPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
+        const resumePos = playbackState.activeEngine === 'awe32' ? awe32Synth.getCurrentTimeSeconds() : 0;
+
+        setBootError(null);
+        await loadAwe32Resources(true);
+
+        if (wasPlaying) {
+            void startPlayback(resumePos, false);
+        } else if (wasPaused) {
+            awe32Synth.seek(resumePos);
+        }
+    }, [
+        playbackState.activeEngine,
+        playbackState.isPlaying,
+        playbackState.isPaused,
+        loadAwe32Resources,
+        startPlayback
+    ]);
+
     useEffect(() => {
         isMountedRef.current = true;
 
@@ -393,31 +456,26 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     const handleFilesImported = useCallback(async (updatedInventory: Awe32InventoryStatus) => {
         setInventory(updatedInventory);
         if (updatedInventory.isReady) {
-            await loadAwe32Resources(true);
+            await reloadChainPreservingPlayback();
         }
-    }, [loadAwe32Resources]);
+    }, [reloadChainPreservingPlayback]);
 
     const handleAddMoreFiles = useCallback(async (files: FileList | File[]) => {
-    setBootError(null);
+        setBootError(null);
 
-    try {
-        const { importedCount, inventory: updated } = await awe32Storage.importFiles(files);
-        if (importedCount === 0) {
-            setBootError('NO VALID AWE32 SOUNDFONT (.SBK / .SF2 / .MDI) FOUND.');
-            return;
-        }
+        try {
+            const { importedCount, inventory: updated } = await awe32Storage.importFiles(files);
+            if (importedCount === 0) {
+                setBootError('NO VALID AWE32 SOUNDFONT (.SBK / .SF2 / .MDI) FOUND.');
+                return;
+            }
 
-        if (isEngineReady) {
-            // Variklis jau veikia, o BASE/OVERLAY nepasikeitė — tiesiog atnaujiname sąrašą be garso trūkinėjimo
-            setInventory(updated);
-        } else {
-            await handleFilesImported(updated);
+            if (!isEngineReady) { await handleFilesImported(updated); } else { setInventory(updated); }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Failed to import SoundFont bank.';
+            setBootError(msg);
         }
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to import SoundFont bank.';
-        setBootError(msg);
-    }
-}, [isEngineReady, handleFilesImported]);
+    }, [handleFilesImported, isEngineReady]);
 
     const handleClearFiles = useCallback(async () => {
         if (isLoadingFiles) return;
@@ -426,41 +484,101 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         await loadAwe32Resources(true);
     }, [isLoadingFiles, stopPlayback, loadAwe32Resources]);
 
-    const handleBankSelect = useCallback(async (bankId: string) => {
+    const handleBaseBankChange = useCallback(async (bankId: string) => {
         if (isLoadingFiles) return;
-        const wasPlaying = playbackState.activeEngine === 'awe32' && playbackState.isPlaying;
-        const wasPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
-        const resumePos = playbackState.activeEngine === 'awe32' ? awe32Synth.getCurrentTimeSeconds() : 0;
+        await awe32Storage.setBaseBankInChain(bankId);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
 
+    const handleAddBankToChain = useCallback(async (bankId: string) => {
+        if (isLoadingFiles) return;
+        await awe32Storage.addBankToChain(bankId, -1);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
+
+    const handleRemoveBankFromChain = useCallback(async (uid: string) => {
+        if (isLoadingFiles) return;
+        await awe32Storage.removeBankFromChain(uid);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
+
+    const handleMoveBankInChain = useCallback(async (uid: string, direction: 'up' | 'down') => {
+        if (isLoadingFiles) return;
+        await awe32Storage.moveBankInChain(uid, direction);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
+
+    const handleChainEntryMidiBankChange = useCallback(async (uid: string, midiBank: number) => {
+        if (isLoadingFiles) return;
+        await awe32Storage.setChainEntryMidiBank(uid, midiBank);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
+
+    const handleChainEntryRomModeToggle = useCallback(async (uid: string, nextSamplesInRom: boolean) => {
+        if (isLoadingFiles) return;
+        await awe32Storage.setChainEntryRomMode(uid, nextSamplesInRom);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
+
+    const handleDeleteStoredBank = useCallback(async (bankId: string) => {
+        if (isLoadingFiles) return;
+        await awe32Storage.deleteStoredBank(bankId);
+        await reloadChainPreservingPlayback();
+    }, [isLoadingFiles, reloadChainPreservingPlayback]);
+
+    const handleDriverVariantChange = useCallback(async (variant: Awe32DriverVariant) => {
+        setDriverVariant(variant);
+        setInventory(prev => (prev ? { ...prev, driverVariant: variant } : prev));
+        try {
+            const telemetry = await awe32Synth.setDriverVariant(variant);
+            setDramTelemetry(telemetry);
+        } catch (err) {
+            setBootError(err instanceof Error ? err.message : 'Failed to switch driver variant.');
+        }
+    }, []);
+
+    const handleRamKbChange = useCallback(async (nextRamKb: Awe32RamKb) => {
+        setRamKb(nextRamKb);
+        setInventory(prev => (prev ? { ...prev, ramKb: nextRamKb } : prev));
+        try {
+            const telemetry = await awe32Synth.setRamKb(nextRamKb);
+            setDramTelemetry(telemetry);
+        } catch (err) {
+            setBootError(err instanceof Error ? err.message : 'Failed to resize SIMM DRAM.');
+        }
+    }, []);
+
+    const handleExportSf2 = useCallback(async () => {
+        if (!isEngineReady || isExportingSf2) return;
+        setIsExportingSf2(true);
         setBootError(null);
 
-        awe32Storage.setActiveBank(bankId);
-        await loadAwe32Resources(true);
+        try {
+            const chainMeta = awe32Synth.getActiveChainMeta();
+            const topName = chainMeta[chainMeta.length - 1]?.name.replace(/\.[^.]+$/, '') || 'WadNexus_AWE32';
+            const sf2Buffer = await awe32Synth.exportSf2({
+                bankName: `${topName} (AWE32 EMU8000)`,
+                bakeRom: true,
+                awe32Modulators: true
+            });
 
-        if (wasPlaying) {
-            void startPlayback(resumePos, false);
-        } else if (wasPaused) {
-            awe32Synth.seek(resumePos);
+            const blob = new Blob([sf2Buffer], { type: 'application/octet-stream' });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `${topName}_AWE32.sf2`;
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            URL.revokeObjectURL(url);
+        } catch (err) {
+            setBootError(err instanceof Error ? err.message : 'Failed to export SoundFont (.sf2).');
+        } finally {
+            if (isMountedRef.current) {
+                setIsExportingSf2(false);
+            }
         }
-    }, [isLoadingFiles, playbackState.activeEngine, playbackState.isPlaying, playbackState.isPaused, loadAwe32Resources, startPlayback]);
-
-    const handleOverlayBankSelect = useCallback(async (bankId: string | null) => {
-        if (isLoadingFiles) return;
-        const wasPlaying = playbackState.activeEngine === 'awe32' && playbackState.isPlaying;
-        const wasPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
-        const resumePos = playbackState.activeEngine === 'awe32' ? awe32Synth.getCurrentTimeSeconds() : 0;
-
-        setBootError(null);
-
-        awe32Storage.setOverlayBank(bankId);
-        await loadAwe32Resources(true);
-
-        if (wasPlaying) {
-            void startPlayback(resumePos, false);
-        } else if (wasPaused) {
-            awe32Synth.seek(resumePos);
-        }
-    }, [isLoadingFiles, playbackState.activeEngine, playbackState.isPlaying, playbackState.isPaused, loadAwe32Resources, startPlayback]);
+    }, [isEngineReady, isExportingSf2]);
 
     const handleReverbChange = useCallback((presetId: number) => {
         setReverbPreset(presetId);
@@ -474,13 +592,13 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         awe32Synth.setEffects({ chorusPreset: presetId });
     }, []);
 
-    const handleEqualizerToggle = useCallback(() => {
-        setEqualizerEnabled(prev => {
-            const next = !prev;
-            localStorage.setItem(STORAGE_EQ_KEY, next ? '1' : '0');
-            awe32Synth.setEffects({ equalizer: next });
-            return next;
-        });
+    const handleEqLevelsChange = useCallback((bass: number, treble: number) => {
+        setEqBass(bass);
+        setEqTreble(treble);
+        localStorage.setItem(STORAGE_EQ_BASS_KEY, String(bass));
+        localStorage.setItem(STORAGE_EQ_TREBLE_KEY, String(treble));
+        localStorage.setItem(STORAGE_EQ_KEY, bass !== 5 || treble !== 5 ? '1' : '0');
+        awe32Synth.setEqualizerLevels(bass, treble);
     }, []);
 
     const handleSeek = useCallback((targetSeconds: number) => {
@@ -565,12 +683,11 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     const displayInfo = techParts.join(' | ');
 
     const hasStoredFiles = Boolean(inventory && (inventory.hasRom || inventory.banks.length > 0));
-    const activeBank = inventory?.banks.find(b => b.id === inventory.activeBankId) ?? inventory?.banks[0];
-    const overlayBank = inventory?.banks.find(b => b.id === inventory.overlayBankId && b.id !== activeBank?.id) ?? null;
-    const activeBankStackLabel = activeBank
-        ? overlayBank
-            ? `${activeBank.name} + ${overlayBank.name}`
-            : activeBank.name
+    const activeChainMeta = awe32Synth.getActiveChainMeta();
+    const activeBankStackLabel = activeChainMeta.length > 0
+        ? activeChainMeta
+            .map(item => (item.midiBank >= 0 ? `${item.name}@${item.midiBank}` : item.name))
+            .join(' + ')
         : 'ROM';
 
     const trackMeta = loadedMeta?.url === fileUrl ? loadedMeta.meta : null;
@@ -664,7 +781,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                         <span className="dos-label">STATUS:</span>
                         <span className={`dos-value ${isThisActive && playbackState.isPlaying ? 'text-blink' : ''}`}>
                             {isLoadingFiles
-                                ? 'LOADING EMU8000 ROM & BANK...'
+                                ? 'LOADING EMU8000 ROM & BANK CHAIN...'
                                 : isThisActive && playbackState.isPlaying
                                     ? `PLAYING AWE32 EMU8000 [${activeBankStackLabel}]`
                                     : isThisActive && playbackState.isPaused
@@ -684,20 +801,36 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                     <Awe32ControlPanel
                         isEngineReady={isEngineReady}
                         isLoading={isLoadingFiles}
+                        isExportingSf2={isExportingSf2}
                         romName={inventory?.romName ?? null}
                         banks={inventory?.banks ?? []}
-                        activeBankId={inventory?.activeBankId ?? null}
-                        overlayBankId={inventory?.overlayBankId ?? null}
+                        bankChain={inventory?.bankChain ?? []}
+                        driverVariant={driverVariant}
+                        ramKb={ramKb}
+                        dramTelemetry={dramTelemetry}
                         errorMessage={bootError}
                         reverbPreset={reverbPreset}
                         chorusPreset={chorusPreset}
-                        equalizerEnabled={equalizerEnabled}
+                        eqBass={eqBass}
+                        eqTreble={eqTreble}
                         onReverbChange={handleReverbChange}
                         onChorusChange={handleChorusChange}
-                        onEqualizerToggle={handleEqualizerToggle}
-                        onBankSelect={bankId => void handleBankSelect(bankId)}
-                        onOverlayBankSelect={bankId => void handleOverlayBankSelect(bankId)}
+                        onEqLevelsChange={handleEqLevelsChange}
+                        onDriverVariantChange={variant => void handleDriverVariantChange(variant)}
+                        onRamKbChange={nextRam => void handleRamKbChange(nextRam)}
+                        onBaseBankChange={bankId => void handleBaseBankChange(bankId)}
+                        onAddBankToChain={bankId => void handleAddBankToChain(bankId)}
+                        onRemoveBankFromChain={uid => void handleRemoveBankFromChain(uid)}
+                        onMoveBankInChain={(uid, dir) => void handleMoveBankInChain(uid, dir)}
+                        onChainEntryMidiBankChange={(uid, slot) =>
+                            void handleChainEntryMidiBankChange(uid, slot)
+                        }
+                        onChainEntryRomModeToggle={(uid, isRom) =>
+                            void handleChainEntryRomModeToggle(uid, isRom)
+                        }
+                        onDeleteStoredBank={bankId => void handleDeleteStoredBank(bankId)}
                         onAddMoreFiles={files => void handleAddMoreFiles(Array.from(files))}
+                        onExportSf2={() => void handleExportSf2()}
                         xmiSequenceCount={activeXmi?.sequenceCount ?? 1}
                         xmiSequenceIndex={activeXmi?.sequenceIndex ?? 0}
                         xmiSequenceTitle={activeXmi?.sequenceTitle ?? ''}
