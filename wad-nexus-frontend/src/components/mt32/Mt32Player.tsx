@@ -1,23 +1,24 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Midi } from '@tonejs/midi';
-import { mt32Synth } from '../services/MT32Synth';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
-import { detectMidiMode, type MidiPlaybackMode } from '../services/midiDetector';
+import { mt32Synth } from '../../services/synths/MT32Synth';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import {
     mt32RomStorage,
     type MT32RomInventoryStatus,
     type MT32RomSetType
-} from '../services/MT32RomStorage';
+} from '../../services/storage/MT32RomStorage';
 import { MT32RomDropzone } from './MT32RomDropzone';
-import DosProgressBar from './DosProgressBar';
-import DosVolumeBar from './DosVolumeBar';
-import { DosPlaybackModes } from './DosPlaybackModes';
-import { WinampTransportControls } from './WinampTransportControls';
-import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
-import { StereoMonoIndicator } from './StereoMonoIndicator';
-import { RiffMetadataRows } from './RiffMetadataRows';
-import type { CatalogTrack } from '../data/musicCatalog';
-import './ChiptunePlayer.css';
+import DosProgressBar from '../player/DosProgressBar';
+import DosVolumeBar from '../player/DosVolumeBar';
+import { DosPlaybackModes } from '../player/DosPlaybackModes';
+import { WinampTransportControls } from '../player/WinampTransportControls';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../../services/metadataParser';
+import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
+import { RiffMetadataRows } from '../player/RiffMetadataRows';
+import type { CatalogTrack } from '../../data/musicCatalog';
+import { convertContainerToSmf } from '../../services/midiContainerConverter';
+import '../opl3/ChiptunePlayer.css';
 
 interface Mt32PlayerProps {
     fileUrl: string;
@@ -90,6 +91,16 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
     const [midiMode, setMidiMode] = useState<MidiPlaybackMode>('GENERAL MIDI (MAPPED)');
 
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
+
+    const rawBufferCacheRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const [xmiState, setXmiState] = useState<{
+        url: string;
+        sequenceCount: number;
+        sequenceIndex: number;
+        sequenceTitle: string;
+        hasXmiTriggers: boolean;
+        muteXmiTriggers: boolean;
+    } | null>(null);
 
     const parseMt32LcdText = (bytes: Uint8Array): string | null => {
         for (let i = 0; i < bytes.length - 8; i++) {
@@ -534,7 +545,11 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         startSchedulerTimer();
     }, [setPlaybackState, startSchedulerTimer]);
 
-    const startPlayback = useCallback(async (initialSeekSeconds = 0, startPaused = false) => {
+    const startPlayback = useCallback(async (
+        initialSeekSeconds = 0,
+        startPaused = false,
+        overrideXmi?: { sequenceIndex?: number; muteXmiTriggers?: boolean }
+    ) => {
         if (!isEngineReady || isLoadingRom) return;
 
         if (timerRef.current) {
@@ -566,17 +581,50 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         registerStereoTap(gainNodeRef.current);
 
         try {
-            const response = await fetch(fileUrl);
-            const arrayBuffer = await response.arrayBuffer();
-            if (!isMountedRef.current) return;
+            let rawBuffer: ArrayBuffer;
+            if (rawBufferCacheRef.current?.url === fileUrl) {
+                rawBuffer = rawBufferCacheRef.current.buffer;
+            } else {
+                const response = await fetch(fileUrl);
+                rawBuffer = await response.arrayBuffer();
+                if (!isMountedRef.current) return;
+                rawBufferCacheRef.current = { url: fileUrl, buffer: rawBuffer };
+            }
 
-            const detectedMode = detectMidiMode(arrayBuffer);
+            const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
+            const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
+
+            const converted = convertContainerToSmf(rawBuffer, {
+                xmiSequenceIndex: targetSeqIndex,
+                muteXmiTriggers: targetMuteTriggers
+            });
+
+            if (converted.sourceFormat === 'XMI') {
+                setXmiState({
+                    url: fileUrl,
+                    sequenceCount: converted.sequenceCount,
+                    sequenceIndex: converted.sequenceIndex,
+                    sequenceTitle: converted.sequenceTitle,
+                    hasXmiTriggers: converted.hasXmiTriggers,
+                    muteXmiTriggers: targetMuteTriggers
+                });
+            } else {
+                setXmiState(null);
+            }
+
+            const detectedMode = detectMidiMode(converted.smfBuffer);
             setMidiMode(detectedMode);
 
-            const { events, duration } = parseMidiEvents(arrayBuffer);
+            const { events, duration } = parseMidiEvents(converted.smfBuffer);
 
-            const meta = extractAudioMetadata(arrayBuffer, {
-                title: fallbackTitle,
+            const preferredTitle =
+                converted.sourceFormat === 'XMI' && converted.sequenceTitle
+                    ? converted.sequenceTitle
+                    : fallbackTitle;
+
+            const meta = extractAudioMetadata(rawBuffer, {
+                title: preferredTitle,
                 author: selectedTrack?.composer
             });
 
@@ -630,7 +678,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         applySeekPosition,
         setPlaybackState,
         startSchedulerTimer,
-        registerStereoTap
+        registerStereoTap,
+        xmiState
     ]);
 
     useEffect(() => {
@@ -687,6 +736,21 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         isThisActive && trackMeta?.comments?.length
             ? trackMeta.comments
             : catalogTrack?.comments;
+
+    const activeXmi = xmiState?.url === fileUrl ? xmiState : null;
+
+    const handleXmiSequenceStep = (delta: number) => {
+        if (!activeXmi || activeXmi.sequenceCount <= 1) return;
+        const nextIdx = (activeXmi.sequenceIndex + delta + activeXmi.sequenceCount) % activeXmi.sequenceCount;
+        const keepPaused = playbackState.activeEngine === 'mt32' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { sequenceIndex: nextIdx });
+    };
+
+    const handleToggleXmiTriggers = () => {
+        if (!activeXmi) return;
+        const keepPaused = playbackState.activeEngine === 'mt32' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { muteXmiTriggers: !activeXmi.muteXmiTriggers });
+    };
 
     return (
         <div className="dos-player-card">
@@ -779,6 +843,53 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                             {midiMode}{displayInfo ? ` (${displayInfo})` : ''}
                         </span>
                     </div>
+
+                    {activeXmi && (activeXmi.sequenceCount > 1 || activeXmi.hasXmiTriggers) && (
+                        <div className="dos-row">
+                            <span className="dos-label">SEQUENCE:</span>
+                            <div className="dos-value" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                {activeXmi.sequenceCount > 1 && (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <button
+                                            type="button"
+                                            className="winamp-toggle-btn"
+                                            style={{ padding: '1px 6px', minWidth: 'unset', cursor: 'pointer' }}
+                                            onClick={() => handleXmiSequenceStep(-1)}
+                                            title="Previous XMI Sequence"
+                                        >
+                                            ◀
+                                        </button>
+                                        <span className="text-yellow" style={{ fontWeight: 'bold' }}>
+                                            {activeXmi.sequenceIndex + 1} / {activeXmi.sequenceCount}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="winamp-toggle-btn"
+                                            style={{ padding: '1px 6px', minWidth: 'unset', cursor: 'pointer' }}
+                                            onClick={() => handleXmiSequenceStep(1)}
+                                            title="Next XMI Sequence"
+                                        >
+                                            ▶
+                                        </button>
+                                    </span>
+                                )}
+                                {activeXmi.hasXmiTriggers && (
+                                    <button
+                                        type="button"
+                                        className={`winamp-toggle-btn ${!activeXmi.muteXmiTriggers ? 'is-checked' : ''}`}
+                                        style={{ padding: '1px 8px', cursor: 'pointer' }}
+                                        onClick={handleToggleXmiTriggers}
+                                        title="Toggle Miles XMIDI CC 119 dynamic layer triggers"
+                                    >
+                                        <span className="winamp-toggle-led" aria-hidden="true" />
+                                        <span className="winamp-toggle-text">
+                                            CC 119: {activeXmi.muteXmiTriggers ? 'MUTED' : 'ON'}
+                                        </span>
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    )}
 
                     <div className="dos-row">
                         <span className="dos-label">LCD DISPLAY:</span>

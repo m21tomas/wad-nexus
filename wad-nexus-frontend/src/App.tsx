@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import MainLayout from './components/MainLayout';
-import RetroPlayerPage from './components/RetroPlayerPage';
+import MainLayout from './components/layout/MainLayout';
+import RetroPlayerPage from './components/player/RetroPlayerPage';
 import { FullAIArchvileViewer } from './Bestiary/Archvile/ArchvileAIComponent';
 import { AudioPlayerProvider } from './context/AudioPlayerProvider';
 import { UserMusicProvider } from './context/UserMusicProvider';

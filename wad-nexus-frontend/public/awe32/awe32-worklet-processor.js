@@ -2,16 +2,21 @@
 import createAWE32Module from '/awe32/awe32emu.js';
 
 const SEEK_SAFE_CCS = new Set([
-    1,  // Modulation
-    7,  // Channel Volume
-    10, // Pan
-    11, // Expression
-    71, // Resonance / Timbre
-    72, // Release Time
-    73, // Attack Time
-    74, // Brightness / Cutoff
-    91, // Reverb Send
-    93  // Chorus Send
+    1,   // Modulation
+    7,   // Channel Volume
+    10,  // Pan
+    11,  // Expression
+    71,  // Resonance / Timbre
+    72,  // Release Time
+    73,  // Attack Time
+    74,  // Brightness / Cutoff
+    91,  // Reverb Send
+    93,  // Chorus Send
+    110, // Miles Channel Lock
+    111, // Miles Channel Protect
+    112, // Miles Voice Protect
+    113, // Miles Timbre Protect
+    115  // Miles Indirect Controller Prefix
 ]);
 
 class AWE32WorkletProcessor extends AudioWorkletProcessor {
@@ -77,6 +82,9 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                         bankBuffer,
                         bankFileName,
                         samplesInRom,
+                        overlayBankBuffer = null,
+                        overlayBankFileName = null,
+                        overlaySamplesInRom = false,
                         driverVariant = 0,
                         ramKb = 8192,
                         reverbPreset = 4,
@@ -91,7 +99,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                         this.module = await createAWE32Module({
                             wasmBinary,
                             locateFile: (path) => (path.endsWith('.wasm') ? '/awe32/awe32emu.wasm' : path),
-                            printErr: () => {}
+                            printErr: () => { }
                         });
                     }
 
@@ -125,6 +133,23 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                         this.module._free(bankPtr);
                     }
 
+                    if (overlayBankBuffer && typeof this.module._awe32_add_bank === 'function') {
+                        const ovExt = (overlayBankFileName && overlayBankFileName.includes('.'))
+                            ? overlayBankFileName.substring(overlayBankFileName.lastIndexOf('.'))
+                            : '.sbk';
+                        const virtualOverlayPath = `/overlay_bank${ovExt}`;
+                        this.module.FS.writeFile(virtualOverlayPath, new Uint8Array(overlayBankBuffer));
+
+                        const ovPtr = this.writeCString(virtualOverlayPath);
+                        try {
+                            if (this.module._awe32_add_bank(ovPtr, overlaySamplesInRom ? 1 : 0, -1) !== 1) {
+                                throw new Error(`Overlay bank load failed: ${this.getLastError()}`);
+                            }
+                        } finally {
+                            this.module._free(ovPtr);
+                        }
+                    }
+
                     this.module._awe32_power_on();
                     this.module._awe32_set_reverb_preset(reverbPreset);
                     this.module._awe32_set_chorus_preset(chorusPreset);
@@ -132,6 +157,57 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
 
                     this.isReady = true;
                     this.port.postMessage({ type: 'READY' });
+                    break;
+                }
+
+                case 'CONVERT_XMI': {
+                    const { requestId, xmiBuffer } = msg;
+                    if (!this.isReady || !this.module || typeof this.module._awe32_xmi_to_smf !== 'function') {
+                        this.port.postMessage({
+                            type: 'XMI_CONVERTED',
+                            requestId,
+                            error: 'AWE32 XMI parser is not initialized in WASM bridge.'
+                        });
+                        break;
+                    }
+
+                    const virtualXmiPath = '/track_input.xmi';
+                    this.module.FS.writeFile(virtualXmiPath, new Uint8Array(xmiBuffer));
+
+                    const xmiPtr = this.writeCString(virtualXmiPath);
+                    const outSizePtr = this.module._malloc(4);
+                    this.module.HEAPU32[outSizePtr >> 2] = 0;
+
+                    try {
+                        const smfPtr = this.module._awe32_xmi_to_smf(xmiPtr, outSizePtr);
+                        const smfSize = this.module.HEAPU32[outSizePtr >> 2];
+
+                        if (!smfPtr || smfSize === 0) {
+                            this.port.postMessage({
+                                type: 'XMI_CONVERTED',
+                                requestId,
+                                error: this.getLastError()
+                            });
+                        } else {
+                            const smfCopy = this.module.HEAPU8.slice(smfPtr, smfPtr + smfSize);
+                            this.port.postMessage(
+                                {
+                                    type: 'XMI_CONVERTED',
+                                    requestId,
+                                    smfBuffer: smfCopy.buffer
+                                },
+                                [smfCopy.buffer]
+                            );
+                        }
+                    } finally {
+                        this.module._free(xmiPtr);
+                        this.module._free(outSizePtr);
+                        try {
+                            this.module.FS.unlink(virtualXmiPath);
+                        } catch {
+                            // Ignore cleanup error
+                        }
+                    }
                     break;
                 }
 
@@ -162,12 +238,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                 case 'PAUSE': {
                     this.isPlaying = false;
                     if (this.isReady && this.module) {
-                        if (this.events.length > 0) {
-                            this.hardResetSynth();
-                            this.restoreMidiStateUpToIndex(this.eventIndex);
-                        } else {
-                            this.module._awe32_panic();
-                        }
+                        this.module._awe32_panic();
                     }
                     break;
                 }
@@ -276,6 +347,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
     restoreMidiStateUpToIndex(limitIndex) {
         const bankMsb = new Map();
         const bankLsb = new Map();
+        const milesBank = new Map();
         const lastProgram = new Map();
         const lastCC = new Map();
         const lastPitch = new Map();
@@ -293,6 +365,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                 const cc = ev.raw[1];
                 if (cc === 0) bankMsb.set(ch, ev.raw);
                 else if (cc === 32) bankLsb.set(ch, ev.raw);
+                else if (cc === 114) milesBank.set(ch, ev.raw);
                 else if (SEEK_SAFE_CCS.has(cc)) lastCC.set(`${ch}_${cc}`, ev.raw);
             } else if (type === 0xe0) {
                 lastPitch.set(ch, ev.raw);
@@ -301,6 +374,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
 
         bankMsb.forEach((raw) => this.dispatchMidi(raw));
         bankLsb.forEach((raw) => this.dispatchMidi(raw));
+        milesBank.forEach((raw) => this.dispatchMidi(raw));
         lastProgram.forEach((raw) => this.dispatchMidi(raw));
         lastCC.forEach((raw) => this.dispatchMidi(raw));
         lastPitch.forEach((raw) => this.dispatchMidi(raw));
@@ -379,8 +453,6 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                 this.durationSeconds > 0 &&
                 currentTimeSec >= this.durationSeconds
             ) {
-                // this.module._awe32_panic();
-                // this.resetControllers();
                 this.hardResetSynth();
                 this.renderedFrames = -framesProcessed;
                 this.eventIndex = 0;

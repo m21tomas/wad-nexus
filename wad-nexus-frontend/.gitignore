@@ -17,6 +17,7 @@ lerna-debug.log*
 
 # Copyrighted game music assets (hosted separately from Git)
 public/music/
+src/services/_chat_export/
 
 # Optional large soundfonts (uncomment if you add copyrighted .sf2/.sf3 files)
 # public/soundfonts/*.sf2

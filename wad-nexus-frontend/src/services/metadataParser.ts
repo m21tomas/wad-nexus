@@ -1,7 +1,11 @@
 /**
  * @file metadataParser.ts
- * @brief Binary metadata extractor for MIDI (.mid, .rmi), DOOM (.mus), VGM (.vgm), and DOS OPL formats.
+ * @brief Binary metadata extractor for MIDI (.mid, .rmi, .xmi), DOOM (.mus), VGM (.vgm), and DOS OPL formats.
  */
+import {
+    detectMidiContainerFormat,
+    convertContainerToSmf
+} from './midiContainerConverter';
 
 export interface RiffRmidInfo {
     isRiffRmid: boolean;
@@ -349,6 +353,54 @@ function parseSmfMetadata(buffer: ArrayBuffer, fallback: MetadataFallback): Extr
 }
 
 /**
+ * Parses Miles Sound System Extended MIDI (.xmi) IFF FORM containers.
+ */
+function parseXmiMetadata(buffer: ArrayBuffer, fallback: MetadataFallback): ExtractedTrackMetadata {
+    const view = new DataView(buffer);
+    let xmiName = '';
+    let xmiAuthor = '';
+    const copyrights: string[] = [];
+
+    // Scan top-level IFF chunks for optional NAME, AUTH, or (c)  metadata
+    let pos = 12;
+    while (pos + 8 <= buffer.byteLength) {
+        const tag = view.getUint32(pos, false);
+        const size = view.getUint32(pos + 4, false); // Big-endian IFF size
+        const dataStart = pos + 8;
+        const dataEnd = Math.min(dataStart + size, buffer.byteLength);
+
+        if (tag === 0x4e414d45 || tag === 0x41555448 || tag === 0x28632920) {
+            const text = cleanString(
+                textDecoder.decode(new Uint8Array(buffer, dataStart, dataEnd - dataStart))
+            );
+            if (text) {
+                if (tag === 0x4e414d45 && !xmiName) xmiName = text;
+                else if (tag === 0x41555448 && !xmiAuthor) xmiAuthor = text;
+                else if (tag === 0x28632920 && !copyrights.includes(text)) copyrights.push(text);
+            }
+        }
+
+        const padded = size + (size % 2);
+        if (padded <= 0) break;
+        pos += 8 + padded;
+    }
+
+    return {
+        title: fallback.preferExtracted
+            ? (xmiName || fallback.title || fallback.fileName || 'UNTITLED.XMI')
+            : (fallback.title || xmiName || fallback.fileName || 'UNTITLED.XMI'),
+        author: fallback.preferExtracted
+            ? (xmiAuthor || fallback.author || 'Miles Sound System')
+            : (fallback.author || xmiAuthor || 'Miles Sound System'),
+        format: 'Miles XMIDI (XMI)',
+        trackCount: 1,
+        bpm: 120,
+        copyrights,
+        comments: []
+    };
+}
+
+/**
  * Parses uncompressed VGM files for GD3 metadata tag block (English track & author names).
  */
 function parseVgmMetadata(buffer: ArrayBuffer, fallback: MetadataFallback): ExtractedTrackMetadata {
@@ -401,24 +453,6 @@ export function extractAudioMetadata(
     const view = new DataView(arrayBuffer);
     const magic = view.getUint32(0, false);
 
-    // "MThd" or "RIFF" (MIDI / RMID)
-    if (magic === 0x4d546864 || magic === 0x52494646) {
-        return parseSmfMetadata(arrayBuffer, fallback);
-    }
-
-    // "MUS\x1A" (id Software DOOM MUS format)
-    if (magic === 0x4d55531a) {
-        const channelCount = arrayBuffer.byteLength >= 14 ? view.getUint16(12, true) : undefined;
-        return {
-            title: fallback.title || fallback.fileName || 'DOOM.MUS',
-            author: fallback.author || 'id Software MUS',
-            format: 'DOOM MUS',
-            trackCount: channelCount,
-            copyrights: [],
-            comments: []
-        };
-    }
-
     // "Vgm " (Video Game Music)
     if (magic === 0x56676d20) {
         return parseVgmMetadata(arrayBuffer, fallback);
@@ -433,6 +467,62 @@ export function extractAudioMetadata(
             copyrights: [],
             comments: []
         };
+    }
+
+    const containerFormat = detectMidiContainerFormat(arrayBuffer);
+
+    // Standard MIDI or RIFF RMID (.mid, .rmi) — keep full RIFF INFO chunk extraction
+    if (containerFormat === 'SMF' && magic === 0x4d546864) {
+        return parseSmfMetadata(arrayBuffer, fallback);
+    }
+    if (containerFormat === 'RIFF-MIDI') {
+        return parseSmfMetadata(arrayBuffer, fallback);
+    }
+
+    // Legacy game MIDI containers (.xmi, .hmp, .hmi, .mds, .mus)
+    if (
+        containerFormat === 'XMI' ||
+        containerFormat === 'HMP' ||
+        containerFormat === 'HMI' ||
+        containerFormat === 'MIDS' ||
+        containerFormat === 'MUS'
+    ) {
+        try {
+            const converted = convertContainerToSmf(arrayBuffer, { muteXmiTriggers: true });
+            const smfMeta = parseSmfMetadata(converted.smfBuffer, {
+                ...fallback,
+                preferExtracted: true
+            });
+
+            const mergedCopyrights = Array.from(
+                new Set([...converted.copyrights, ...smfMeta.copyrights])
+            ).slice(0, 3);
+
+            const mergedComments = Array.from(
+                new Set([...converted.comments, ...smfMeta.comments])
+            ).slice(0, 5);
+
+            const extractedTitle = converted.title || smfMeta.title;
+            const extractedAuthor = converted.author || smfMeta.author;
+
+            return {
+                title: fallback.preferExtracted
+                    ? (extractedTitle || fallback.title || fallback.fileName || '')
+                    : (fallback.title || extractedTitle || fallback.fileName || ''),
+                author: fallback.preferExtracted
+                    ? (extractedAuthor || fallback.author || '')
+                    : (fallback.author || extractedAuthor || ''),
+                format: converted.formatLabel,
+                trackCount: smfMeta.trackCount,
+                bpm: smfMeta.bpm,
+                copyrights: mergedCopyrights,
+                comments: mergedComments
+            };
+        } catch {
+            if (containerFormat === 'XMI') {
+                return parseXmiMetadata(arrayBuffer, fallback);
+            }
+        }
     }
 
     return {

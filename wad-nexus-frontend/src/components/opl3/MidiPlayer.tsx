@@ -1,14 +1,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import DosProgressBar from './DosProgressBar';
-import DosVolumeBar from './DosVolumeBar';
-import { DosPlaybackModes } from './DosPlaybackModes';
-import { WinampTransportControls } from './WinampTransportControls';
-import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
-import type { ProfileType } from '../context/AudioPlayerContext';
-import { StereoMonoIndicator } from './StereoMonoIndicator';
-import { RiffMetadataRows } from './RiffMetadataRows';
-import type { CatalogTrack } from '../data/musicCatalog';
+import DosProgressBar from '../player/DosProgressBar';
+import DosVolumeBar from '../player/DosVolumeBar';
+import { DosPlaybackModes } from '../player/DosPlaybackModes';
+import { WinampTransportControls } from '../player/WinampTransportControls';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../../services/metadataParser';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import type { ProfileType } from '../../context/AudioPlayerContext';
+import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
+import { RiffMetadataRows } from '../player/RiffMetadataRows';
+import type { CatalogTrack } from '../../data/musicCatalog';
+import { convertContainerToSmf } from '../../services/midiContainerConverter';
 import './ChiptunePlayer.css';
 import './MidiPlayer.css';
 
@@ -48,6 +49,16 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
     const [availableBanks, setAvailableBanks] = React.useState<{ id: number; name: string }[]>([]);
 
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
+
+    const rawBufferCacheRef = React.useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const [xmiState, setXmiState] = useState<{
+        url: string;
+        sequenceCount: number;
+        sequenceIndex: number;
+        sequenceTitle: string;
+        hasXmiTriggers: boolean;
+        muteXmiTriggers: boolean;
+    } | null>(null);
 
     const isSingleTrackLoop = repeatMode && !playAllMode;
 
@@ -139,7 +150,11 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
     };
 
     // Start playback with optional initial seek offset (used during seamless engine handoff)
-    const startPlayback = useCallback(async (initialSeekSeconds = 0, startPaused = false) => {
+    const startPlayback = useCallback(async (
+        initialSeekSeconds = 0,
+        startPaused = false,
+        overrideXmi?: { sequenceIndex?: number; muteXmiTriggers?: boolean }
+    ) => {
         if (!adlMidiInstance || !isEngineReady || !fileUrl) return;
 
         stopAllAudio('midi');
@@ -154,12 +169,46 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
                 }
             }
 
-            const response = await fetch(fileUrl);
-            const arrayBuffer = await response.arrayBuffer();
-            const info = await adlMidiInstance.loadMidi(arrayBuffer);
+            let rawBuffer: ArrayBuffer;
+            if (rawBufferCacheRef.current?.url === fileUrl) {
+                rawBuffer = rawBufferCacheRef.current.buffer;
+            } else {
+                const response = await fetch(fileUrl);
+                rawBuffer = await response.arrayBuffer();
+                rawBufferCacheRef.current = { url: fileUrl, buffer: rawBuffer };
+            }
 
-            const meta = extractAudioMetadata(arrayBuffer, {
-                title: fallbackTitle,
+            const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
+            const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
+
+            const converted = convertContainerToSmf(rawBuffer, {
+                xmiSequenceIndex: targetSeqIndex,
+                muteXmiTriggers: targetMuteTriggers
+            });
+
+            if (converted.sourceFormat === 'XMI') {
+                setXmiState({
+                    url: fileUrl,
+                    sequenceCount: converted.sequenceCount,
+                    sequenceIndex: converted.sequenceIndex,
+                    sequenceTitle: converted.sequenceTitle,
+                    hasXmiTriggers: converted.hasXmiTriggers,
+                    muteXmiTriggers: targetMuteTriggers
+                });
+            } else {
+                setXmiState(null);
+            }
+
+            const info = await adlMidiInstance.loadMidi(converted.smfBuffer);
+
+            const preferredTitle =
+                converted.sourceFormat === 'XMI' && converted.sequenceTitle
+                    ? converted.sequenceTitle
+                    : fallbackTitle;
+
+            const meta = extractAudioMetadata(rawBuffer, {
+                title: preferredTitle,
                 author: selectedTrack?.composer
             });
 
@@ -205,7 +254,8 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
         setPlaybackState,
         fallbackTitle,
         selectedTrack,
-        registerStereoTap
+        registerStereoTap,
+        xmiState
     ]);
 
     const togglePause = useCallback(async () => {
@@ -287,6 +337,21 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
             ? trackMeta.comments
             : catalogTrack?.comments;
 
+    const activeXmi = xmiState?.url === fileUrl ? xmiState : null;
+
+    const handleXmiSequenceStep = (delta: number) => {
+        if (!activeXmi || activeXmi.sequenceCount <= 1) return;
+        const nextIdx = (activeXmi.sequenceIndex + delta + activeXmi.sequenceCount) % activeXmi.sequenceCount;
+        const keepPaused = playbackState.activeEngine === 'midi' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { sequenceIndex: nextIdx });
+    };
+
+    const handleToggleXmiTriggers = () => {
+        if (!activeXmi) return;
+        const keepPaused = playbackState.activeEngine === 'midi' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { muteXmiTriggers: !activeXmi.muteXmiTriggers });
+    };
+
     return (
         <div className="dos-player-card">
             <div className="dos-border">
@@ -357,6 +422,53 @@ export const MidiPlayer: React.FC<MidiPlayerProps> = ({
                             {displayInfo ? ` (${displayInfo})` : ''}
                         </span>
                     </div>
+
+                    {activeXmi && (activeXmi.sequenceCount > 1 || activeXmi.hasXmiTriggers) && (
+                        <div className="dos-row">
+                            <span className="dos-label">SEQUENCE:</span>
+                            <div className="dos-value" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                {activeXmi.sequenceCount > 1 && (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <button
+                                            type="button"
+                                            className="winamp-toggle-btn"
+                                            style={{ padding: '1px 6px', minWidth: 'unset', cursor: 'pointer' }}
+                                            onClick={() => handleXmiSequenceStep(-1)}
+                                            title="Previous XMI Sequence"
+                                        >
+                                            ◀
+                                        </button>
+                                        <span className="text-yellow" style={{ fontWeight: 'bold' }}>
+                                            {activeXmi.sequenceIndex + 1} / {activeXmi.sequenceCount}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="winamp-toggle-btn"
+                                            style={{ padding: '1px 6px', minWidth: 'unset', cursor: 'pointer' }}
+                                            onClick={() => handleXmiSequenceStep(1)}
+                                            title="Next XMI Sequence"
+                                        >
+                                            ▶
+                                        </button>
+                                    </span>
+                                )}
+                                {activeXmi.hasXmiTriggers && (
+                                    <button
+                                        type="button"
+                                        className={`winamp-toggle-btn ${!activeXmi.muteXmiTriggers ? 'is-checked' : ''}`}
+                                        style={{ padding: '1px 8px', cursor: 'pointer' }}
+                                        onClick={handleToggleXmiTriggers}
+                                        title="Toggle Miles XMIDI CC 119 dynamic layer triggers"
+                                    >
+                                        <span className="winamp-toggle-led" aria-hidden="true" />
+                                        <span className="winamp-toggle-text">
+                                            CC 119: {activeXmi.muteXmiTriggers ? 'MUTED' : 'ON'}
+                                        </span>
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    )}
 
                     <div className="dos-row">
                         <span className="dos-label">STATUS:</span>

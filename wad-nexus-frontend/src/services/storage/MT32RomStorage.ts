@@ -4,7 +4,7 @@
  *        and WASM SHA-1 ROM classifier for Roland MT-32 and CM-32L (Munt).
  */
 
-import { mt32Synth } from './MT32Synth';
+import { mt32Synth } from '../synths/MT32Synth';
 
 const DB_NAME = 'wadnexus-mt32-roms';
 const DB_VERSION = 1;

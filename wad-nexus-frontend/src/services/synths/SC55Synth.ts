@@ -1,8 +1,13 @@
-// src/services/SC55Synth.ts
+// src/services/synths/SC55Synth.ts
 import { Midi } from '@tonejs/midi';
-import type { SC55Module, SC55ModuleFactory } from '../types/sc55';
-import { sc55RomStorage } from './SC55RomStorage';
-import type { CanonicalRomFilename } from './SC55RomStorage';
+import type { SC55Module, SC55ModuleFactory } from '../../types/sc55';
+import { sc55RomStorage } from '../storage/SC55RomStorage';
+import type { CanonicalRomFilename } from '../storage/SC55RomStorage';
+import {
+  convertContainerToSmf,
+  type ConvertContainerOptions,
+  type ConvertedMidiResult
+} from '../midiContainerConverter';
 
 export type SC55RomSetType = 'mkI' | 'mkII';
 
@@ -740,18 +745,22 @@ export class SC55Synth {
    */
   public loadMidiBuffer(
     arrayBuffer: ArrayBuffer,
-    fallbackTitle = 'UNTITLED.MID'
-  ): { duration: number; title: string } {
+    fallbackTitle = 'UNTITLED.MID',
+    options: ConvertContainerOptions = {}
+  ): { duration: number; title: string; containerInfo: ConvertedMidiResult } {
     if (!this.isInitialized || !this.isLoaded) {
       throw new Error('SC55Synth must be initialized and ROMs loaded before loading MIDI.');
     }
 
-    const midi = new Midi(arrayBuffer);
+    const converted = convertContainerToSmf(arrayBuffer, options);
+    const smfBuffer = converted.smfBuffer;
+
+    const midi = new Midi(smfBuffer);
     const scheduled: ScheduledMidiEvent[] = [];
 
     let smfMetaEvents: ScheduledMidiEvent[] = [];
     try {
-      smfMetaEvents = extractSmfSysExAndProgramEvents(arrayBuffer);
+      smfMetaEvents = extractSmfSysExAndProgramEvents(smfBuffer);
       scheduled.push(...smfMetaEvents);
     } catch (err) {
       console.warn('[SC-55] SMF SysEx/Program parser fallback:', err);
@@ -835,7 +844,8 @@ export class SC55Synth {
 
     return {
       duration: midi.duration * 1000,
-      title: midi.name || fallbackTitle
+      title: midi.name || converted.sequenceTitle || converted.title || fallbackTitle,
+      containerInfo: converted
     };
   }
 

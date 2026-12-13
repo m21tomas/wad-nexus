@@ -4,22 +4,23 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { awe32Synth } from '../services/Awe32Synth';
-import { awe32Storage, type Awe32InventoryStatus } from '../services/Awe32Storage';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
-import { detectMidiMode, type MidiPlaybackMode } from '../services/midiDetector';
+import { awe32Synth } from '../../services/synths/Awe32Synth';
+import { awe32Storage, type Awe32InventoryStatus } from '../../services/storage/Awe32Storage';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import { Awe32RomDropzone } from './Awe32RomDropzone';
 import { Awe32ControlPanel } from './Awe32ControlPanel';
-import DosProgressBar from './DosProgressBar';
-import DosVolumeBar from './DosVolumeBar';
-import { DosPlaybackModes } from './DosPlaybackModes';
-import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
-import { WinampTransportControls } from './WinampTransportControls';
-import { StereoMonoIndicator } from './StereoMonoIndicator';
-import { RiffMetadataRows } from './RiffMetadataRows';
-import type { CatalogTrack } from '../data/musicCatalog';
-import './ChiptunePlayer.css';
-import './SC-55Player.css';
+import DosProgressBar from '../player/DosProgressBar';
+import DosVolumeBar from '../player/DosVolumeBar';
+import { DosPlaybackModes } from '../player/DosPlaybackModes';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../../services/metadataParser';
+import { WinampTransportControls } from '../player/WinampTransportControls';
+import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
+import { RiffMetadataRows } from '../player/RiffMetadataRows';
+import type { CatalogTrack } from '../../data/musicCatalog';
+import { detectMidiContainerFormat, convertContainerToSmf } from '../../services/midiContainerConverter';
+import '../opl3/ChiptunePlayer.css';
+import '../sc55/SC-55Player.css';
 
 interface Awe32PlayerProps {
     fileUrl: string;
@@ -83,6 +84,16 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
 
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
+    const rawBufferCacheRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const [xmiState, setXmiState] = useState<{
+        url: string;
+        sequenceCount: number;
+        sequenceIndex: number;
+        sequenceTitle: string;
+        hasXmiTriggers: boolean;
+        muteXmiTriggers: boolean;
+    } | null>(null);
+
     const isSingleTrackLoop = repeatMode && !playAllMode;
     const trackComposer = selectedTrack?.composer;
 
@@ -90,7 +101,6 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         awe32Synth.setLoopSingleTrack(isSingleTrackLoop);
     }, [isSingleTrackLoop]);
 
-    // Sync persisted DSP settings into synth core
     useEffect(() => {
         awe32Synth.setEffects({
             reverbPreset,
@@ -163,10 +173,17 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
             });
 
             const activeBank = awe32Synth.getActiveBankMeta();
+            const overlayBank = awe32Synth.getOverlayBankMeta();
+            const bankLabel = activeBank
+                ? overlayBank
+                    ? `${activeBank.name} + ${overlayBank.name}`
+                    : activeBank.name
+                : null;
+
             setIsEngineReady(true);
             setStatusText(
-                activeBank
-                    ? `AWE32 READY [${activeBank.name} @ 44.1 kHz]`
+                bankLabel
+                    ? `AWE32 READY [${bankLabel} @ 44.1 kHz]`
                     : 'SOUND BLASTER AWE32 (44.1 kHz) READY'
             );
         } catch (err) {
@@ -182,7 +199,11 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         }
     }, [reverbPreset, chorusPreset, equalizerEnabled]);
 
-    const startPlayback = useCallback(async (initialSeekSeconds = 0, startPaused = false) => {
+    const startPlayback = useCallback(async (
+        initialSeekSeconds = 0,
+        startPaused = false,
+        overrideXmi?: { sequenceIndex?: number; muteXmiTriggers?: boolean }
+    ) => {
         if (!isEngineReady || isLoadingFiles) return;
 
         stopUiTimer();
@@ -190,18 +211,74 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         stopAllAudio('awe32');
 
         try {
-            const response = await fetch(fileUrl);
-            const arrayBuffer = await response.arrayBuffer();
+            let arrayBuffer: ArrayBuffer;
+            if (rawBufferCacheRef.current?.url === fileUrl) {
+                arrayBuffer = rawBufferCacheRef.current.buffer;
+            } else {
+                const response = await fetch(fileUrl);
+                arrayBuffer = await response.arrayBuffer();
+                if (!isMountedRef.current) return;
+                rawBufferCacheRef.current = { url: fileUrl, buffer: arrayBuffer };
+            }
+
+            const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
+            const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
+
+            const containerFormat = detectMidiContainerFormat(arrayBuffer);
+            const converted = convertContainerToSmf(arrayBuffer, {
+                xmiSequenceIndex: targetSeqIndex,
+                muteXmiTriggers: targetMuteTriggers
+            });
+
+            if (converted.sourceFormat === 'XMI') {
+                setXmiState({
+                    url: fileUrl,
+                    sequenceCount: converted.sequenceCount,
+                    sequenceIndex: converted.sequenceIndex,
+                    sequenceTitle: converted.sequenceTitle,
+                    hasXmiTriggers: converted.hasXmiTriggers,
+                    muteXmiTriggers: targetMuteTriggers
+                });
+            } else {
+                setXmiState(null);
+            }
+
+            const needsSmfConversion =
+                containerFormat === 'HMP' ||
+                containerFormat === 'HMI' ||
+                containerFormat === 'MUS' ||
+                containerFormat === 'MIDS' ||
+                (containerFormat === 'XMI' &&
+                    (converted.sequenceCount > 1 ||
+                        converted.hasXmiTriggers ||
+                        targetSeqIndex > 0 ||
+                        !targetMuteTriggers));
+
+            const playableBuffer = needsSmfConversion
+                ? converted.smfBuffer
+                : arrayBuffer;
+
+            const preferredTitle =
+                converted.sourceFormat === 'XMI' && converted.sequenceTitle
+                    ? converted.sequenceTitle
+                    : fallbackTitle;
+
+            const { duration, isXmi } = await awe32Synth.loadMidiBuffer(
+                playableBuffer,
+                preferredTitle
+            );
             if (!isMountedRef.current) return;
 
-            const detectedMode = detectMidiMode(arrayBuffer);
+            const detectedMode = isXmi || containerFormat === 'XMI'
+                ? ('MILES XMIDI (AIL)' as MidiPlaybackMode)
+                : detectMidiMode(playableBuffer);
             setMidiMode(detectedMode);
 
-            const { duration } = awe32Synth.loadMidiBuffer(arrayBuffer, fallbackTitle);
             awe32Synth.setLoopSingleTrack(isSingleTrackLoop);
 
             const meta = extractAudioMetadata(arrayBuffer, {
-                title: fallbackTitle,
+                title: preferredTitle,
                 author: trackComposer
             });
 
@@ -240,7 +317,8 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                 startUiTimer();
             }
         } catch (err) {
-            console.error('Error starting AWE32 MIDI playback:', err);
+            console.error('Error starting AWE32 MIDI/XMI playback:', err);
+            setBootError(err instanceof Error ? err.message : 'Failed to play MIDI/XMI file.');
         }
     }, [
         isEngineReady,
@@ -255,7 +333,8 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         startUiTimer,
         stopPlayback,
         notifyTrackEnded,
-        registerStereoTap
+        registerStereoTap,
+        xmiState
     ]);
 
     useEffect(() => {
@@ -318,32 +397,27 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         }
     }, [loadAwe32Resources]);
 
-    const handleAddMoreFiles = useCallback(async (files: FileList) => {
-        const wasPlaying = playbackState.activeEngine === 'awe32' && playbackState.isPlaying;
-        const wasPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
-        const resumePos = playbackState.activeEngine === 'awe32' ? awe32Synth.getCurrentTimeSeconds() : 0;
+    const handleAddMoreFiles = useCallback(async (files: FileList | File[]) => {
+    setBootError(null);
 
-        setBootError(null);
-
-        try {
-            const { importedCount, inventory: updated } = await awe32Storage.importFiles(files);
-            if (importedCount === 0) {
-                setBootError('NO VALID AWE32 SOUNDFONT (.SBK / .SF2 / .MDI) FOUND.');
-                return;
-            }
-
-            await handleFilesImported(updated);
-
-            if (wasPlaying) {
-                void startPlayback(resumePos, false);
-            } else if (wasPaused) {
-                awe32Synth.seek(resumePos);
-            }
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Failed to import SoundFont bank.';
-            setBootError(msg);
+    try {
+        const { importedCount, inventory: updated } = await awe32Storage.importFiles(files);
+        if (importedCount === 0) {
+            setBootError('NO VALID AWE32 SOUNDFONT (.SBK / .SF2 / .MDI) FOUND.');
+            return;
         }
-    }, [playbackState.activeEngine, playbackState.isPlaying, playbackState.isPaused, handleFilesImported, startPlayback]);
+
+        if (isEngineReady) {
+            // Variklis jau veikia, o BASE/OVERLAY nepasikeitė — tiesiog atnaujiname sąrašą be garso trūkinėjimo
+            setInventory(updated);
+        } else {
+            await handleFilesImported(updated);
+        }
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import SoundFont bank.';
+        setBootError(msg);
+    }
+}, [isEngineReady, handleFilesImported]);
 
     const handleClearFiles = useCallback(async () => {
         if (isLoadingFiles) return;
@@ -364,7 +438,24 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         await loadAwe32Resources(true);
 
         if (wasPlaying) {
-            // Re-load current MIDI into the newly switched bank at the exact same timestamp
+            void startPlayback(resumePos, false);
+        } else if (wasPaused) {
+            awe32Synth.seek(resumePos);
+        }
+    }, [isLoadingFiles, playbackState.activeEngine, playbackState.isPlaying, playbackState.isPaused, loadAwe32Resources, startPlayback]);
+
+    const handleOverlayBankSelect = useCallback(async (bankId: string | null) => {
+        if (isLoadingFiles) return;
+        const wasPlaying = playbackState.activeEngine === 'awe32' && playbackState.isPlaying;
+        const wasPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
+        const resumePos = playbackState.activeEngine === 'awe32' ? awe32Synth.getCurrentTimeSeconds() : 0;
+
+        setBootError(null);
+
+        awe32Storage.setOverlayBank(bankId);
+        await loadAwe32Resources(true);
+
+        if (wasPlaying) {
             void startPlayback(resumePos, false);
         } else if (wasPaused) {
             awe32Synth.seek(resumePos);
@@ -475,6 +566,12 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
 
     const hasStoredFiles = Boolean(inventory && (inventory.hasRom || inventory.banks.length > 0));
     const activeBank = inventory?.banks.find(b => b.id === inventory.activeBankId) ?? inventory?.banks[0];
+    const overlayBank = inventory?.banks.find(b => b.id === inventory.overlayBankId && b.id !== activeBank?.id) ?? null;
+    const activeBankStackLabel = activeBank
+        ? overlayBank
+            ? `${activeBank.name} + ${overlayBank.name}`
+            : activeBank.name
+        : 'ROM';
 
     const trackMeta = loadedMeta?.url === fileUrl ? loadedMeta.meta : null;
     const catalogTrack = selectedTrack as CatalogTrack | undefined;
@@ -486,6 +583,19 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         isThisActive && trackMeta?.comments?.length
             ? trackMeta.comments
             : catalogTrack?.comments;
+
+    const activeXmi = xmiState?.url === fileUrl ? xmiState : null;
+
+    const handleXmiSequenceChange = useCallback((newIndex: number) => {
+        const keepPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { sequenceIndex: newIndex });
+    }, [playbackState.activeEngine, playbackState.isPaused, startPlayback]);
+
+    const handleToggleXmiTriggers = useCallback(() => {
+        const currentMute = activeXmi?.muteXmiTriggers ?? true;
+        const keepPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { muteXmiTriggers: !currentMute });
+    }, [activeXmi, playbackState.activeEngine, playbackState.isPaused, startPlayback]);
 
     return (
         <div className="dos-player-card">
@@ -556,7 +666,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                             {isLoadingFiles
                                 ? 'LOADING EMU8000 ROM & BANK...'
                                 : isThisActive && playbackState.isPlaying
-                                    ? `PLAYING AWE32 EMU8000 [${activeBank?.name ?? 'ROM'}]`
+                                    ? `PLAYING AWE32 EMU8000 [${activeBankStackLabel}]`
                                     : isThisActive && playbackState.isPaused
                                         ? 'PAUSED'
                                         : statusText}
@@ -577,6 +687,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                         romName={inventory?.romName ?? null}
                         banks={inventory?.banks ?? []}
                         activeBankId={inventory?.activeBankId ?? null}
+                        overlayBankId={inventory?.overlayBankId ?? null}
                         errorMessage={bootError}
                         reverbPreset={reverbPreset}
                         chorusPreset={chorusPreset}
@@ -585,7 +696,15 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                         onChorusChange={handleChorusChange}
                         onEqualizerToggle={handleEqualizerToggle}
                         onBankSelect={bankId => void handleBankSelect(bankId)}
-                        onAddMoreFiles={files => void handleAddMoreFiles(files)}
+                        onOverlayBankSelect={bankId => void handleOverlayBankSelect(bankId)}
+                        onAddMoreFiles={files => void handleAddMoreFiles(Array.from(files))}
+                        xmiSequenceCount={activeXmi?.sequenceCount ?? 1}
+                        xmiSequenceIndex={activeXmi?.sequenceIndex ?? 0}
+                        xmiSequenceTitle={activeXmi?.sequenceTitle ?? ''}
+                        hasXmiTriggers={activeXmi?.hasXmiTriggers ?? false}
+                        muteXmiTriggers={activeXmi?.muteXmiTriggers ?? true}
+                        onXmiSequenceChange={handleXmiSequenceChange}
+                        onToggleXmiTriggers={handleToggleXmiTriggers}
                     />
                 )}
 

@@ -9,9 +9,9 @@ import {
     sc55RomStorage,
     SC55_REQUIRED_ROMS,
     type SC55RomInventoryStatus
-} from '../services/SC55RomStorage';
-import { sc55Synth } from '../services/SC55Synth';
-import type { SC55RomSetType } from '../services/SC55Synth';
+} from '../../services/storage/SC55RomStorage';
+import { sc55Synth } from '../../services/synths/SC55Synth';
+import type { SC55RomSetType } from '../../services/synths/SC55Synth';
 import './SC55RomDropzone.css';
 
 interface SC55RomDropzoneProps {

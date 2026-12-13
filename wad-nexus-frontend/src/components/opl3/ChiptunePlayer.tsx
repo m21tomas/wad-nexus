@@ -1,12 +1,12 @@
 import { useEffect, useRef, useCallback } from 'react';
 import './ChiptunePlayer.css';
-import DosProgressBar from './DosProgressBar';
-import DosVolumeBar from './DosVolumeBar';
-import { DosPlaybackModes } from './DosPlaybackModes';
-import { WinampTransportControls } from './WinampTransportControls';
-import { extractAudioMetadata } from '../services/metadataParser';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
-import { StereoMonoIndicator } from './StereoMonoIndicator';
+import DosProgressBar from '../player/DosProgressBar';
+import DosVolumeBar from '../player/DosVolumeBar';
+import { DosPlaybackModes } from '../player/DosPlaybackModes';
+import { WinampTransportControls } from '../player/WinampTransportControls';
+import { extractAudioMetadata } from '../../services/metadataParser';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
 
 interface ChiptunePlayerProps {
     fileUrl: string;

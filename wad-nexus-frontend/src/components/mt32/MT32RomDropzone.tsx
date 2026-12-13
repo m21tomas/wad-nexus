@@ -9,7 +9,7 @@ import {
   MT32_REQUIRED_ROMS,
   type MT32RomInventoryStatus,
   type MT32RomSetType
-} from '../services/MT32RomStorage';
+} from '../../services/storage/MT32RomStorage';
 import './MT32RomDropzone.css';
 
 interface MT32RomDropzoneProps {

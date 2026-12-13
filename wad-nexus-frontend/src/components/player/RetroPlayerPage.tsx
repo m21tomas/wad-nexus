@@ -4,22 +4,22 @@
  */
 
 import { useState, useRef, useMemo, useEffect, useCallback, type ChangeEvent } from 'react';
-import ChiptunePlayer from './ChiptunePlayer';
-import { MidiPlayer } from './MidiPlayer';
-import { Mt32Player } from './Mt32Player';
-import { SC55Player } from './SC-55Player';
-import { Awe32Player } from './Awe32Player';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
-import { useUserMusic } from '../hooks/useUserMusic';
-import { ACCEPTED_USER_MUSIC_EXTENSIONS } from '../context/UserMusicContext';
-import { mt32Synth } from '../services/MT32Synth';
-import { sc55Synth } from '../services/SC55Synth';
-import { awe32Synth } from '../services/Awe32Synth';
+import ChiptunePlayer from '../opl3/ChiptunePlayer';
+import { MidiPlayer } from '../opl3/MidiPlayer';
+import { Mt32Player } from '../mt32/Mt32Player';
+import { SC55Player } from '../sc55/SC-55Player';
+import { Awe32Player } from '../awe32/Awe32Player';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { useUserMusic } from '../../hooks/useUserMusic';
+import { ACCEPTED_USER_MUSIC_EXTENSIONS } from '../../context/UserMusicContext';
+import { mt32Synth } from '../../services/synths/MT32Synth';
+import { sc55Synth } from '../../services/synths/SC55Synth';
+import { awe32Synth } from '../../services/synths/Awe32Synth';
 import {
   FORMAT_LABELS,
   type MusicFormat,
   type CatalogTrack
-} from '../data/musicCatalog';
+} from '../../data/musicCatalog';
 import './RetroPlayerPage.css';
 
 type MidiSynthEngineOption = 'opl3' | 'mt32' | 'sc55' | 'awe32';

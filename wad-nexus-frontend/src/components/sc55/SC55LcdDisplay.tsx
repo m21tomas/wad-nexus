@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import type { SC55LcdBufferInfo, SC55RomSetType } from '../services/SC55Synth';
+import type { SC55LcdBufferInfo, SC55RomSetType } from '../../services/synths/SC55Synth';
 import './SC55LcdDisplay.css';
 
 interface SC55LcdDisplayProps {

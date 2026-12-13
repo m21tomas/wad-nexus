@@ -1,13 +1,15 @@
 import { createContext } from 'react';
 import type { CatalogTrack, MusicFormat, PlaylistCollection } from '../data/musicCatalog';
 
-export const MIDI_EXTENSIONS = new Set(['mid', 'midi', 'rmi']);
+export const MIDI_EXTENSIONS = new Set([
+    'mid', 'midi', 'rmi', 'xmi', 'hmp', 'hmi', 'mds', 'mids', 'mus'
+]);
 
 export const ADPLUG_EXTENSIONS = new Set([
     'a2m', 'adl', 'agd', 'amd', 'bam', 'bmf', 'cff', 'cmf',
     'd00', 'dfm', 'dmo', 'dro', 'dtm', 'got', 'ha2', 'hsc',
     'hsp', 'hsq', 'imf', 'ims', 'jbm', 'ksm', 'laa', 'lds',
-    'm', 'mad', 'mdi', 'mkj', 'msc', 'mtk', 'mus', 'rad',
+    'm', 'mad', 'mdi', 'mkj', 'msc', 'mtk', 'rad',
     'raw', 'rix', 'rol', 's3m', 'sa2', 'sat', 'sci', 'sdb',
     'sng', 'sop', 'sqx', 'vgm', 'vgz', 'xad', 'xms', 'xsm'
 ]);

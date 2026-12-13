@@ -4,21 +4,21 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { sc55Synth, type SC55RomSetType } from '../services/SC55Synth';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
-import { detectMidiMode, type MidiPlaybackMode } from '../services/midiDetector';
+import { sc55Synth, type SC55RomSetType } from '../../services/synths/SC55Synth';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import { SC55FrontPanel } from './SC55FrontPanel';
-import { sc55RomStorage, type SC55RomInventoryStatus } from '../services/SC55RomStorage';
+import { sc55RomStorage, type SC55RomInventoryStatus } from '../../services/storage/SC55RomStorage';
 import { SC55RomDropzone } from './SC55RomDropzone';
-import DosProgressBar from './DosProgressBar';
-import DosVolumeBar from './DosVolumeBar';
-import { DosPlaybackModes } from './DosPlaybackModes';
-import { extractAudioMetadata, type ExtractedTrackMetadata } from '../services/metadataParser';
-import { WinampTransportControls } from './WinampTransportControls';
-import { StereoMonoIndicator } from './StereoMonoIndicator';
-import { RiffMetadataRows } from './RiffMetadataRows';
-import type { CatalogTrack } from '../data/musicCatalog';
-import './ChiptunePlayer.css';
+import DosProgressBar from '../player/DosProgressBar';
+import DosVolumeBar from '../player/DosVolumeBar';
+import { DosPlaybackModes } from '../player/DosPlaybackModes';
+import { extractAudioMetadata, type ExtractedTrackMetadata } from '../../services/metadataParser';
+import { WinampTransportControls } from '../player/WinampTransportControls';
+import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
+import { RiffMetadataRows } from '../player/RiffMetadataRows';
+import type { CatalogTrack } from '../../data/musicCatalog';
+import '../opl3/ChiptunePlayer.css';
 import './SC-55Player.css';
 
 interface SC55PlayerProps {
@@ -71,6 +71,15 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
     const isSingleTrackLoop = repeatMode && !playAllMode;
 
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
+    const rawBufferCacheRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const [xmiState, setXmiState] = useState<{
+        url: string;
+        sequenceCount: number;
+        sequenceIndex: number;
+        sequenceTitle: string;
+        hasXmiTriggers: boolean;
+        muteXmiTriggers: boolean;
+    } | null>(null);
 
     // Synchronize zero-gap single-track loop mode with SC-55 WASM audio renderer
     useEffect(() => {
@@ -275,7 +284,11 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         }));
     }, [isEngineReady, startUiTimer, setPlaybackState]);
 
-    const startPlayback = useCallback(async (initialSeekSeconds = 0, startPaused = false) => {
+    const startPlayback = useCallback(async (
+        initialSeekSeconds = 0,
+        startPaused = false,
+        overrideXmi?: { sequenceIndex?: number; muteXmiTriggers?: boolean }
+    ) => {
         if (!isEngineReady || isLoadingRom) return;
 
         stopUiTimer();
@@ -283,18 +296,49 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         stopAllAudio('sc55');
 
         try {
-            const response = await fetch(fileUrl);
-            const arrayBuffer = await response.arrayBuffer();
-            if (!isMountedRef.current) return;
+            let arrayBuffer: ArrayBuffer;
+            if (rawBufferCacheRef.current?.url === fileUrl) {
+                arrayBuffer = rawBufferCacheRef.current.buffer;
+            } else {
+                const response = await fetch(fileUrl);
+                arrayBuffer = await response.arrayBuffer();
+                if (!isMountedRef.current) return;
+                rawBufferCacheRef.current = { url: fileUrl, buffer: arrayBuffer };
+            }
+
+            const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
+            const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
 
             const detectedMode = detectMidiMode(arrayBuffer);
             setMidiMode(detectedMode);
 
-            const { duration } = sc55Synth.loadMidiBuffer(arrayBuffer, fallbackTitle);
+            const { duration, containerInfo } = sc55Synth.loadMidiBuffer(arrayBuffer, fallbackTitle, {
+                xmiSequenceIndex: targetSeqIndex,
+                muteXmiTriggers: targetMuteTriggers
+            });
             sc55Synth.setLoopSingleTrack(isSingleTrackLoop);
 
+            if (containerInfo.sourceFormat === 'XMI') {
+                setXmiState({
+                    url: fileUrl,
+                    sequenceCount: containerInfo.sequenceCount,
+                    sequenceIndex: containerInfo.sequenceIndex,
+                    sequenceTitle: containerInfo.sequenceTitle,
+                    hasXmiTriggers: containerInfo.hasXmiTriggers,
+                    muteXmiTriggers: targetMuteTriggers
+                });
+            } else {
+                setXmiState(null);
+            }
+
+            const preferredTitle =
+                containerInfo.sourceFormat === 'XMI' && containerInfo.sequenceTitle
+                    ? containerInfo.sequenceTitle
+                    : fallbackTitle;
+
             const meta = extractAudioMetadata(arrayBuffer, {
-                title: fallbackTitle,
+                title: preferredTitle,
                 author: selectedTrack?.composer
             });
 
@@ -348,7 +392,8 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         startUiTimer,
         stopPlayback,
         notifyTrackEnded,
-        registerStereoTap
+        registerStereoTap,
+        xmiState
     ]);
 
     useEffect(() => {
@@ -405,6 +450,19 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         isThisActive && trackMeta?.comments?.length
             ? trackMeta.comments
             : catalogTrack?.comments;
+
+    const activeXmi = xmiState?.url === fileUrl ? xmiState : null;
+
+    const handleXmiSequenceChange = useCallback((newIndex: number) => {
+        const keepPaused = playbackState.activeEngine === 'sc55' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { sequenceIndex: newIndex });
+    }, [playbackState.activeEngine, playbackState.isPaused, startPlayback]);
+
+    const handleToggleXmiTriggers = useCallback(() => {
+        const currentMute = activeXmi?.muteXmiTriggers ?? true;
+        const keepPaused = playbackState.activeEngine === 'sc55' && playbackState.isPaused;
+        void startPlayback(0, keepPaused, { muteXmiTriggers: !currentMute });
+    }, [activeXmi, playbackState.activeEngine, playbackState.isPaused, startPlayback]);
 
     return (
         <div className="dos-player-card">
@@ -533,6 +591,13 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                         currentTime={isThisActive ? playbackState.currentTime : 0}
                         volume={playbackState.volume}
                         onVolumeChange={updateVolume}
+                        xmiSequenceCount={activeXmi?.sequenceCount ?? 1}
+                        xmiSequenceIndex={activeXmi?.sequenceIndex ?? 0}
+                        xmiSequenceTitle={activeXmi?.sequenceTitle ?? ''}
+                        hasXmiTriggers={activeXmi?.hasXmiTriggers ?? false}
+                        muteXmiTriggers={activeXmi?.muteXmiTriggers ?? true}
+                        onXmiSequenceChange={handleXmiSequenceChange}
+                        onToggleXmiTriggers={handleToggleXmiTriggers}
                     />
                 )}
 

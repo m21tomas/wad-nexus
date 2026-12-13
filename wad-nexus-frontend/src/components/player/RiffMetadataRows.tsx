@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import type { RiffRmidInfo } from '../services/metadataParser';
+import type { RiffRmidInfo } from '../../services/metadataParser';
 
 interface RiffMetadataRowsProps {
     riffInfo?: RiffRmidInfo;

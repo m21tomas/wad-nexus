@@ -4,9 +4,9 @@ import React, { useRef, useState, useCallback, useEffect } from 'react';
 import type { AdlMidi } from '../types/adlmidi';
 import { AudioPlayerContext } from './AudioPlayerContext';
 import type { ProfileType, PlaybackState, Track, EngineSwitchHandoff } from './AudioPlayerContext';
-import { mt32Synth } from '../services/MT32Synth';
-import { sc55Synth } from '../services/SC55Synth';
-import { awe32Synth } from '../services/Awe32Synth';
+import { mt32Synth } from '../services/synths/MT32Synth';
+import { sc55Synth } from '../services/synths/SC55Synth';
+import { awe32Synth } from '../services/synths/Awe32Synth';
 
 type JuergenPlayerInstance = {
     getPlaybackPosition?: () => number;

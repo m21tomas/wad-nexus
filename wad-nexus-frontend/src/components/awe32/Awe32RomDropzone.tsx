@@ -9,8 +9,8 @@ import React, { useState, useRef } from 'react';
 import {
     awe32Storage,
     type Awe32InventoryStatus
-} from '../services/Awe32Storage';
-import './SC55RomDropzone.css';
+} from '../../services/storage/Awe32Storage';
+import '../sc55/SC55RomDropzone.css';
 
 interface Awe32RomDropzoneProps {
     inventory: Awe32InventoryStatus | null;

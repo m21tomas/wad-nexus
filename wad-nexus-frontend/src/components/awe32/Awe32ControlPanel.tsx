@@ -1,15 +1,15 @@
 /**
  * @file Awe32ControlPanel.tsx
  * @brief Interactive EMU8000 DSP (Reverb / Chorus / Equalizer) and SoundFont / MDI
- *        bank switcher panel for the Sound Blaster AWE32 synthesizer.
+ *        bank layering panel for the Sound Blaster AWE32 synthesizer.
  */
 
 import React, { useRef } from 'react';
 import {
     AWE32_REVERB_PRESETS,
     AWE32_CHORUS_PRESETS
-} from '../services/Awe32Synth';
-import type { StoredAwe32Bank } from '../services/Awe32Storage';
+} from '../../services/synths/Awe32Synth';
+import type { StoredAwe32Bank } from '../../services/storage/Awe32Storage';
 import './Awe32ControlPanel.css';
 
 interface Awe32ControlPanelProps {
@@ -18,6 +18,7 @@ interface Awe32ControlPanelProps {
     romName: string | null;
     banks: Omit<StoredAwe32Bank, 'buffer'>[];
     activeBankId: string | null;
+    overlayBankId: string | null;
     errorMessage?: string | null;
     reverbPreset: number;
     chorusPreset: number;
@@ -26,7 +27,15 @@ interface Awe32ControlPanelProps {
     onChorusChange: (presetId: number) => void;
     onEqualizerToggle: () => void;
     onBankSelect: (bankId: string) => void;
-    onAddMoreFiles: (files: FileList) => void;
+    onOverlayBankSelect: (bankId: string | null) => void;
+    onAddMoreFiles: (files: FileList | File[]) => void;
+    xmiSequenceCount?: number;
+    xmiSequenceIndex?: number;
+    xmiSequenceTitle?: string;
+    hasXmiTriggers?: boolean;
+    muteXmiTriggers?: boolean;
+    onXmiSequenceChange?: (newIndex: number) => void;
+    onToggleXmiTriggers?: () => void;
 }
 
 export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
@@ -35,6 +44,7 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
     romName,
     banks,
     activeBankId,
+    overlayBankId,
     errorMessage,
     reverbPreset,
     chorusPreset,
@@ -43,11 +53,21 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
     onChorusChange,
     onEqualizerToggle,
     onBankSelect,
-    onAddMoreFiles
+    onOverlayBankSelect,
+    onAddMoreFiles,
+    xmiSequenceCount = 1,
+    xmiSequenceIndex = 0,
+    xmiSequenceTitle = '',
+    hasXmiTriggers = false,
+    muteXmiTriggers = true,
+    onXmiSequenceChange,
+    onToggleXmiTriggers
 }) => {
     const addFileInputRef = useRef<HTMLInputElement | null>(null);
 
     const activeBank = banks.find(b => b.id === activeBankId) ?? banks[0] ?? null;
+    const overlayBank = banks.find(b => b.id === overlayBankId && b.id !== activeBank?.id) ?? null;
+    const overlayCandidates = banks.filter(b => b.id !== activeBank?.id);
     const isDisabled = !isEngineReady || isLoading;
 
     const cycleReverb = (delta: number) => {
@@ -71,9 +91,11 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
         ? 'DOS MILES (SBAWE32.MDI)'
         : 'WIN95 VXD (SBAWE.VXD)';
 
-    const memoryModeLabel = activeBank?.samplesInRom
-        ? '1 MB WAVE ROM + 2 MB DRAM'
-        : `28 MB ONBOARD DRAM (${activeBank ? formatSize(activeBank.size) : '--'})`;
+    const memoryModeLabel = overlayBank
+        ? `1 MB ROM + DRAM LAYER (${formatSize(overlayBank.size)})`
+        : activeBank?.samplesInRom
+            ? '1 MB WAVE ROM + 2 MB DRAM'
+            : `28 MB ONBOARD DRAM (${activeBank ? formatSize(activeBank.size) : '--'})`;
 
     return (
         <div className="awe32-hardware-panel">
@@ -197,11 +219,11 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                 </div>
             </div>
 
-            {/* RIGHT: SOUNDFONT BANK SELECTOR & 2-BAND EQUALIZER */}
+            {/* RIGHT: SOUNDFONT BANK SELECTOR, LAYER OVERLAY & 2-BAND EQUALIZER */}
             <div className="awe32-panel-bank-eq">
                 <div className="awe32-dsp-block">
                     <div className="awe32-bank-header">
-                        <span className="awe32-silk-label">SOUNDFONT / MDI BANK</span>
+                        <span className="awe32-silk-label">BASE BANK (GM / MDI)</span>
                         <button
                             type="button"
                             className="awe32-add-bank-btn"
@@ -218,7 +240,7 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                             hidden
                             onChange={e => {
                                 if (e.target.files && e.target.files.length > 0) {
-                                    onAddMoreFiles(e.target.files);
+                                    onAddMoreFiles(Array.from(e.target.files));
                                     e.target.value = '';
                                 }
                             }}
@@ -230,11 +252,32 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                         value={activeBank?.id ?? ''}
                         disabled={isDisabled || banks.length === 0}
                         onChange={e => onBankSelect(e.target.value)}
-                        aria-label="Active SoundFont or Driver Bank"
+                        aria-label="Base SoundFont or Driver Bank"
                     >
                         {banks.map(b => (
                             <option key={b.id} value={b.id}>
                                 {b.name} ({formatSize(b.size)})
+                            </option>
+                        ))}
+                    </select>
+                </div>
+
+                <div className="awe32-dsp-block" style={{ marginTop: '6px' }}>
+                    <div className="awe32-bank-header">
+                        <span className="awe32-silk-label">DRAM LAYER (OVERLAY)</span>
+                    </div>
+
+                    <select
+                        className="awe32-bank-select"
+                        value={overlayBank?.id ?? ''}
+                        disabled={isDisabled || overlayCandidates.length === 0}
+                        onChange={e => onOverlayBankSelect(e.target.value || null)}
+                        aria-label="Layered SoundFont Overlay Bank"
+                    >
+                        <option value="">None (Base Bank Only)</option>
+                        {overlayCandidates.map(b => (
+                            <option key={b.id} value={b.id}>
+                                + {b.name} ({formatSize(b.size)})
                             </option>
                         ))}
                     </select>
@@ -263,6 +306,66 @@ export const Awe32ControlPanel: React.FC<Awe32ControlPanelProps> = ({
                     </span>
                 </div>
             </div>
+            {(xmiSequenceCount > 1 || hasXmiTriggers) && (
+                <div className="awe32-xmi-subpanel">
+                    {xmiSequenceCount > 1 && (
+                        <div className="awe32-xmi-group">
+                            <span className="awe32-silk-label">XMI SEQUENCE</span>
+                            <div className="awe32-dsp-step-well">
+                                <button
+                                    type="button"
+                                    className="awe32-dsp-step-btn"
+                                    disabled={isDisabled}
+                                    onClick={() =>
+                                        onXmiSequenceChange?.(
+                                            (xmiSequenceIndex - 1 + xmiSequenceCount) % xmiSequenceCount
+                                        )
+                                    }
+                                    title="Previous XMI Sequence"
+                                >
+                                    ◀
+                                </button>
+                                <div className="awe32-dsp-step-divider" />
+                                <button
+                                    type="button"
+                                    className="awe32-dsp-step-btn"
+                                    disabled={isDisabled}
+                                    onClick={() =>
+                                        onXmiSequenceChange?.((xmiSequenceIndex + 1) % xmiSequenceCount)
+                                    }
+                                    title="Next XMI Sequence"
+                                >
+                                    ▶
+                                </button>
+                            </div>
+                            <span className="awe32-dsp-readout" style={{ minWidth: '64px' }}>
+                                {xmiSequenceIndex + 1} / {xmiSequenceCount}
+                            </span>
+                            {xmiSequenceTitle && (
+                                <span className="awe32-xmi-seq-name" title={xmiSequenceTitle}>
+                                    {xmiSequenceTitle}
+                                </span>
+                            )}
+                        </div>
+                    )}
+
+                    {hasXmiTriggers && (
+                        <div className="awe32-xmi-group">
+                            <span className="awe32-silk-label">MILES LAYERS</span>
+                            <button
+                                type="button"
+                                className={`awe32-eq-toggle-btn ${!muteXmiTriggers ? 'is-active' : ''}`}
+                                disabled={isDisabled}
+                                onClick={() => onToggleXmiTriggers?.()}
+                                title="Toggle Miles XMIDI CC 119 dynamic layer triggers"
+                            >
+                                <span className="awe32-eq-led" aria-hidden="true" />
+                                <span>CC 119: {muteXmiTriggers ? 'MUTED' : 'ON'}</span>
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
         </div>
     );
 };

@@ -10,7 +10,7 @@ import {
     SC55_BUTTON,
     type SC55ButtonId,
     type SC55RomSetType
-} from '../services/SC55Synth';
+} from '../../services/synths/SC55Synth';
 import { SC55LcdDisplay } from './SC55LcdDisplay';
 import './SC55FrontPanel.css';
 
@@ -22,6 +22,13 @@ interface SC55FrontPanelProps {
     currentTime: number;
     volume: number;
     onVolumeChange: (volume: number) => void;
+    xmiSequenceCount?: number;
+    xmiSequenceIndex?: number;
+    xmiSequenceTitle?: string;
+    hasXmiTriggers?: boolean;
+    muteXmiTriggers?: boolean;
+    onXmiSequenceChange?: (newIndex: number) => void;
+    onToggleXmiTriggers?: () => void;
 }
 
 interface DualButtonConfig {
@@ -52,7 +59,14 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
     isPlaying,
     currentTime,
     volume,
-    onVolumeChange
+    onVolumeChange,
+    xmiSequenceCount = 1,
+    xmiSequenceIndex = 0,
+    xmiSequenceTitle = '',
+    hasXmiTriggers = false,
+    muteXmiTriggers = true,
+    onXmiSequenceChange,
+    onToggleXmiTriggers
 }) => {
     const [pressedButtons, setPressedButtons] = useState<Record<number, boolean>>({});
     const [poweredOffRomSet, setPoweredOffRomSet] = useState<SC55RomSetType | null>(null);
@@ -342,6 +356,67 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
                     {RIGHT_COLUMN_CONTROLS.map(renderControlPair)}
                 </div>
             </div>
+
+            {(xmiSequenceCount > 1 || hasXmiTriggers) && (
+                <div className="sc55-xmi-subpanel">
+                    {xmiSequenceCount > 1 && (
+                        <div className="sc55-xmi-group">
+                            <span className="sc55-silk-label">XMI SEQUENCE</span>
+                            <div className="sc55-pill-well sc55-xmi-stepper">
+                                <button
+                                    type="button"
+                                    className="sc55-pill-half-btn sc55-pill-left"
+                                    disabled={!isEngineReady || isLoadingRom}
+                                    onClick={() =>
+                                        onXmiSequenceChange?.(
+                                            (xmiSequenceIndex - 1 + xmiSequenceCount) % xmiSequenceCount
+                                        )
+                                    }
+                                    title="Previous XMI Sequence"
+                                >
+                                    <span className="sc55-arrow-glyph">◀</span>
+                                </button>
+                                <div className="sc55-pill-divider" />
+                                <button
+                                    type="button"
+                                    className="sc55-pill-half-btn sc55-pill-right"
+                                    disabled={!isEngineReady || isLoadingRom}
+                                    onClick={() =>
+                                        onXmiSequenceChange?.((xmiSequenceIndex + 1) % xmiSequenceCount)
+                                    }
+                                    title="Next XMI Sequence"
+                                >
+                                    <span className="sc55-arrow-glyph">▶</span>
+                                </button>
+                            </div>
+                            <span className="sc55-xmi-readout">
+                                {xmiSequenceIndex + 1} / {xmiSequenceCount}
+                            </span>
+                            {xmiSequenceTitle && (
+                                <span className="sc55-xmi-seq-name" title={xmiSequenceTitle}>
+                                    {xmiSequenceTitle}
+                                </span>
+                            )}
+                        </div>
+                    )}
+
+                    {hasXmiTriggers && (
+                        <div className="sc55-xmi-group">
+                            <span className="sc55-silk-label">MILES LAYERS</span>
+                            <button
+                                type="button"
+                                className={`sc55-xmi-trigger-btn ${!muteXmiTriggers ? 'is-active' : ''}`}
+                                disabled={!isEngineReady || isLoadingRom}
+                                onClick={() => onToggleXmiTriggers?.()}
+                                title="Toggle Miles XMIDI CC 119 dynamic layer triggers"
+                            >
+                                <span className="sc55-xmi-trigger-led" aria-hidden="true" />
+                                <span>CC 119: {muteXmiTriggers ? 'MUTED' : 'ON'}</span>
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
         </div>
     );
 };

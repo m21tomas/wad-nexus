@@ -1,22 +1,23 @@
-// src/services/Awe32Synth.ts
-import { Midi } from '@tonejs/midi';
-import { awe32Storage, type StoredAwe32Bank } from './Awe32Storage';
+// src/services/synths/Awe32Synth.ts
+import { awe32Storage, type StoredAwe32Bank } from '../storage/Awe32Storage';
+import { unwrapRiffMidi } from '../metadataParser';
 
 interface ScheduledMidiEvent {
   time: number; // seconds from start
-  priority: number; // ProgramChange (1) -> CC/PitchBend (2) -> NoteOff (3) -> NoteOn (4)
+  priority: number; // BankSelect (1) -> ProgramChange (2) -> CC/PitchBend (3) -> NoteOff (4) -> NoteOn (5)
+  order: number;
   raw: Uint8Array;
 }
 
 interface WorkletOutboundMessage {
-  type: 'READY' | 'CLOCK' | 'ENDED' | 'ERROR';
+  type: 'READY' | 'CLOCK' | 'ENDED' | 'ERROR' | 'XMI_CONVERTED';
   currentTimeSeconds?: number;
   message?: string;
+  requestId?: number;
+  smfBuffer?: ArrayBuffer;
+  error?: string;
 }
 
-/**
- * Official Creative Labs EMU8000 Reverb presets (indices 0..7 from Awe32InitArrays.h).
- */
 export const AWE32_REVERB_PRESETS = [
   { id: 0, label: 'Room 1' },
   { id: 1, label: 'Room 2' },
@@ -28,9 +29,6 @@ export const AWE32_REVERB_PRESETS = [
   { id: 7, label: 'Panning Delay' }
 ] as const;
 
-/**
- * Official Creative Labs EMU8000 Chorus presets (indices 0..7 from Awe32InitArrays.h).
- */
 export const AWE32_CHORUS_PRESETS = [
   { id: 0, label: 'Chorus 1' },
   { id: 1, label: 'Chorus 2' },
@@ -42,38 +40,71 @@ export const AWE32_CHORUS_PRESETS = [
   { id: 7, label: 'Short Delay (FB)' }
 ] as const;
 
+function isXmiBuffer(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 12) return false;
+  const view = new DataView(buffer);
+  const magic = view.getUint32(0, false);
+  const formType = view.getUint32(8, false);
+  return (
+    magic === 0x464f524d && // "FORM"
+    (formType === 0x58444952 || formType === 0x584d4944) // "XDIR" or "XMID"
+  );
+}
+
 /**
- * Extracts raw Program Change (0xC0..0xCF) events with exact timestamps directly from SMF binary data
- * so mid-song instrument changes are never lost or flattened to t=0.
+ * Lossless binary SMF (Format 0 / Format 1) event timeline parser.
+ * Guarantees Bank Select (CC 0 / CC 32 / Miles CC 114) fires strictly BEFORE Program Change
+ * and preserves overlapping XMIDI notes without DAW note-merging losses.
  */
-function extractSmfProgramEvents(buffer: ArrayBuffer): ScheduledMidiEvent[] {
+function parseSmfTimeline(buffer: ArrayBuffer): {
+  events: ScheduledMidiEvent[];
+  durationSeconds: number;
+  title: string;
+} {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
-  const extracted: ScheduledMidiEvent[] = [];
 
-  if (bytes.length < 14) return extracted;
-  if (bytes[0] !== 0x4d || bytes[1] !== 0x54 || bytes[2] !== 0x68 || bytes[3] !== 0x64) {
-    return extracted;
+  if (
+    bytes.length < 14 ||
+    bytes[0] !== 0x4d ||
+    bytes[1] !== 0x54 ||
+    bytes[2] !== 0x68 ||
+    bytes[3] !== 0x64
+  ) {
+    throw new Error('Invalid Standard MIDI File (missing MThd header).');
   }
 
   const headerLen = view.getUint32(4, false);
   const division = view.getUint16(12, false);
-  if ((division & 0x8000) !== 0 || division === 0) {
-    return extracted;
-  }
-  const ticksPerQuarter = division;
+  const isSmpte = (division & 0x8000) !== 0;
 
-  interface RawSmfEvent {
+  let smpteSecondsPerTick = 0;
+  let ticksPerQuarter = 120;
+
+  if (isSmpte) {
+    const rawFps = (division >> 8) & 0xff;
+    const signedFps = rawFps >= 128 ? 256 - rawFps : rawFps;
+    const fps = signedFps === 29 ? 29.97 : Math.max(1, signedFps);
+    const ticksPerFrame = Math.max(1, division & 0xff);
+    smpteSecondsPerTick = 1 / (fps * ticksPerFrame);
+  } else {
+    ticksPerQuarter = Math.max(1, division);
+  }
+
+  interface RawSmfItem {
     tick: number;
+    priority: number;
     order: number;
-    kind: 'tempo' | 'program';
+    kind: 'tempo' | 'midi';
     microsPerQuarter?: number;
     raw?: Uint8Array;
   }
 
-  const rawEvents: RawSmfEvent[] = [];
+  const rawItems: RawSmfItem[] = [];
   let offset = 8 + headerLen;
   let globalOrder = 0;
+  let extractedTitle = '';
+  const textDecoder = new TextDecoder('windows-1252');
 
   const readVarLen = (pos: number, end: number): { value: number; nextPos: number } => {
     let value = 0;
@@ -86,6 +117,7 @@ function extractSmfProgramEvents(buffer: ArrayBuffer): ScheduledMidiEvent[] {
     return { value, nextPos: cursor };
   };
 
+  let trackIndex = 0;
   while (offset + 8 <= bytes.length) {
     const isMTrk =
       bytes[offset] === 0x4d &&
@@ -115,8 +147,11 @@ function extractSmfProgramEvents(buffer: ArrayBuffer): ScheduledMidiEvent[] {
         cursor++;
         if (status < 0xf0) {
           runningStatus = status;
+        } else if (status === 0xf0 || status === 0xf7 || status === 0xff) {
+          runningStatus = 0;
         }
       } else {
+        if (runningStatus === 0) break;
         status = runningStatus;
       }
 
@@ -125,64 +160,126 @@ function extractSmfProgramEvents(buffer: ArrayBuffer): ScheduledMidiEvent[] {
         const metaType = bytes[cursor++];
         const lenInfo = readVarLen(cursor, chunkEnd);
         cursor = lenInfo.nextPos;
+        const dataEnd = Math.min(chunkEnd, cursor + lenInfo.value);
+
         if (metaType === 0x51 && lenInfo.value === 3 && cursor + 3 <= chunkEnd) {
           const mpq = (bytes[cursor] << 16) | (bytes[cursor + 1] << 8) | bytes[cursor + 2];
-          rawEvents.push({ tick, order: globalOrder++, kind: 'tempo', microsPerQuarter: mpq });
+          if (mpq > 0) {
+            rawItems.push({
+              tick,
+              priority: 0,
+              order: globalOrder++,
+              kind: 'tempo',
+              microsPerQuarter: mpq
+            });
+          }
+        } else if (metaType === 0x03 && trackIndex === 0 && !extractedTitle && dataEnd > cursor) {
+          extractedTitle = textDecoder
+            .decode(bytes.subarray(cursor, dataEnd))
+            .replace(/\0/g, '')
+            .trim();
         }
-        cursor += lenInfo.value;
+
+        cursor = dataEnd;
       } else if (status === 0xf0 || status === 0xf7) {
         const lenInfo = readVarLen(cursor, chunkEnd);
-        cursor = lenInfo.nextPos + lenInfo.value;
+        cursor = Math.min(chunkEnd, lenInfo.nextPos + lenInfo.value);
       } else {
         const msgType = status & 0xf0;
         if (msgType === 0xc0) {
-          if (cursor < chunkEnd) {
-            const program = bytes[cursor++];
-            rawEvents.push({
-              tick,
-              order: globalOrder++,
-              kind: 'program',
-              raw: new Uint8Array([status, program])
-            });
-          }
+          if (cursor >= chunkEnd) break;
+          const prog = bytes[cursor++] & 0x7f;
+          rawItems.push({
+            tick,
+            priority: 2, // Program Change runs AFTER Bank Select (priority 1)
+            order: globalOrder++,
+            kind: 'midi',
+            raw: new Uint8Array([status, prog])
+          });
         } else if (msgType === 0xd0) {
-          cursor += 1;
+          if (cursor >= chunkEnd) break;
+          const pressure = bytes[cursor++] & 0x7f;
+          rawItems.push({
+            tick,
+            priority: 3,
+            order: globalOrder++,
+            kind: 'midi',
+            raw: new Uint8Array([status, pressure])
+          });
         } else if (msgType === 0x80 || msgType === 0x90 || msgType === 0xa0 || msgType === 0xb0 || msgType === 0xe0) {
-          cursor += 2;
+          if (cursor + 1 >= chunkEnd) break;
+          const d1 = bytes[cursor++] & 0x7f;
+          const d2 = bytes[cursor++] & 0x7f;
+
+          let priority = 3;
+          if (msgType === 0xb0 && (d1 === 0 || d1 === 32 || d1 === 114)) {
+            priority = 1; // Bank Select (GM CC 0/32 & Miles AIL3 CC 114) strictly BEFORE Program Change
+          } else if (msgType === 0x80 || (msgType === 0x90 && d2 === 0)) {
+            priority = 4; // Note Off
+          } else if (msgType === 0x90) {
+            priority = 5; // Note On
+          }
+
+          rawItems.push({
+            tick,
+            priority,
+            order: globalOrder++,
+            kind: 'midi',
+            raw: new Uint8Array([status, d1, d2])
+          });
         } else {
           break;
         }
       }
     }
+
+    trackIndex++;
   }
 
-  rawEvents.sort((a, b) => (a.tick !== b.tick ? a.tick - b.tick : a.order - b.order));
+  rawItems.sort((a, b) => {
+    if (a.tick !== b.tick) return a.tick - b.tick;
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.order - b.order;
+  });
 
+  const events: ScheduledMidiEvent[] = [];
   let lastTick = 0;
   let elapsedSeconds = 0;
-  let currentMicrosPerQuarter = 500000;
+  let currentMicrosPerQuarter = 500000; // Default 120 BPM
 
-  for (const ev of rawEvents) {
-    const deltaTicks = ev.tick - lastTick;
+  for (const item of rawItems) {
+    const deltaTicks = item.tick - lastTick;
     if (deltaTicks > 0) {
-      elapsedSeconds += (deltaTicks / ticksPerQuarter) * (currentMicrosPerQuarter / 1_000_000);
-      lastTick = ev.tick;
+      if (isSmpte) {
+        elapsedSeconds += deltaTicks * smpteSecondsPerTick;
+      } else {
+        elapsedSeconds += (deltaTicks / ticksPerQuarter) * (currentMicrosPerQuarter / 1_000_000);
+      }
+      lastTick = item.tick;
     }
 
-    if (ev.kind === 'tempo' && ev.microsPerQuarter) {
-      currentMicrosPerQuarter = ev.microsPerQuarter;
-    } else if (ev.kind === 'program' && ev.raw) {
-      extracted.push({ time: elapsedSeconds, priority: 1, raw: ev.raw });
+    if (item.kind === 'tempo' && item.microsPerQuarter) {
+      currentMicrosPerQuarter = item.microsPerQuarter;
+    } else if (item.kind === 'midi' && item.raw) {
+      events.push({
+        time: elapsedSeconds,
+        priority: item.priority,
+        order: item.order,
+        raw: item.raw
+      });
     }
   }
 
-  return extracted;
+  return {
+    events,
+    durationSeconds: elapsedSeconds,
+    title: extractedTitle
+  };
 }
 
 export class Awe32Synth {
   private wasmBinaryCache: ArrayBuffer | null = null;
 
-  // Real-time AudioWorklet + HTML5 <audio> MediaStream pipeline
   private audioCtx: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
@@ -194,28 +291,31 @@ export class Awe32Synth {
   private isLoaded = false;
   private isWorkletReady = false;
   private activeBankMeta: Omit<StoredAwe32Bank, 'buffer'> | null = null;
+  private overlayBankMeta: Omit<StoredAwe32Bank, 'buffer'> | null = null;
   private currentVolume = 0.7;
 
-  // EMU8000 DSP effect parameters
   private reverbPreset = 4; // Hall 2
   private chorusPreset = 2; // Chorus 3
   private equalizerEnabled = true;
 
-  // Sequencer state mirrored for UI clock & worklet sync
   private events: ScheduledMidiEvent[] = [];
   private durationSeconds = 0;
   private currentTimeSeconds = 0;
   private onEndedCallback: (() => void) | null = null;
   private loopSingleTrack = false;
 
-  // Pending sequence queued if loadMidiBuffer was called while worklet was initializing
+  private xmiRequestSeq = 0;
+  private pendingXmiRequests = new Map<
+    number,
+    { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
+  >();
+
   private pendingSequenceLoad: {
     events: ScheduledMidiEvent[];
     durationSeconds: number;
     loopSingleTrack: boolean;
   } | null = null;
 
-  // Deduplicates concurrent initialize() / loadRoms() calls (prevents React StrictMode double-init race)
   private initPromise: Promise<void> | null = null;
   private activeLoadPromise: Promise<boolean> | null = null;
 
@@ -225,6 +325,10 @@ export class Awe32Synth {
 
   public getActiveBankMeta(): Omit<StoredAwe32Bank, 'buffer'> | null {
     return this.activeBankMeta;
+  }
+
+  public getOverlayBankMeta(): Omit<StoredAwe32Bank, 'buffer'> | null {
+    return this.overlayBankMeta;
   }
 
   public getSampleRate(): number {
@@ -301,9 +405,6 @@ export class Awe32Synth {
     return this.gainNode;
   }
 
-  /**
-   * Fetches and caches `/awe32/awe32emu.wasm` so it can be transferred cleanly into the AudioWorklet.
-   */
   private async getWasmBinary(): Promise<ArrayBuffer> {
     if (this.wasmBinaryCache) {
       return this.wasmBinaryCache;
@@ -316,9 +417,6 @@ export class Awe32Synth {
     return this.wasmBinaryCache;
   }
 
-  /**
-   * Pre-fetches and caches the `.wasm` binary.
-   */
   public async initialize(): Promise<void> {
     if (this.isInitialized && this.wasmBinaryCache) return;
     if (this.initPromise) return this.initPromise;
@@ -338,9 +436,6 @@ export class Awe32Synth {
     return this.initPromise;
   }
 
-  /**
-   * Loads `awe32.raw` and the active SoundFont / MDI bank from IndexedDB into the AudioWorklet.
-   */
   public async loadRomsAndBank(forceReload = false): Promise<boolean> {
     if (!this.isInitialized) {
       await this.initialize();
@@ -355,14 +450,19 @@ export class Awe32Synth {
       if (!activeData) {
         this.isLoaded = false;
         this.activeBankMeta = null;
+        this.overlayBankMeta = null;
         return false;
       }
+
+      const nextOverlayId = activeData.overlayBank?.id ?? null;
+      const curOverlayId = this.overlayBankMeta?.id ?? null;
 
       if (
         !forceReload &&
         this.isLoaded &&
         this.isWorkletReady &&
-        this.activeBankMeta?.id === activeData.bank.id
+        this.activeBankMeta?.id === activeData.bank.id &&
+        curOverlayId === nextOverlayId
       ) {
         return true;
       }
@@ -375,7 +475,21 @@ export class Awe32Synth {
         driverVariant: activeData.bank.driverVariant
       };
 
-      await this.ensureWorkletPipeline(activeData.romBuffer, activeData.bank);
+      this.overlayBankMeta = activeData.overlayBank
+        ? {
+            id: activeData.overlayBank.id,
+            name: activeData.overlayBank.name,
+            size: activeData.overlayBank.size,
+            samplesInRom: activeData.overlayBank.samplesInRom,
+            driverVariant: activeData.overlayBank.driverVariant
+          }
+        : null;
+
+      await this.ensureWorkletPipeline(
+        activeData.romBuffer,
+        activeData.bank,
+        activeData.overlayBank
+      );
       this.isLoaded = true;
       return true;
     };
@@ -392,7 +506,8 @@ export class Awe32Synth {
 
   private async ensureWorkletPipeline(
     romBuffer: ArrayBuffer,
-    bank: StoredAwe32Bank
+    bank: StoredAwe32Bank,
+    overlayBank: StoredAwe32Bank | null
   ): Promise<void> {
     if (!this.audioCtx || !this.workletNode) {
       this.teardownAudioPipeline();
@@ -400,7 +515,6 @@ export class Awe32Synth {
       const AudioContextClass =
         window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-      // Native 44,100 Hz hardware rate of the EMU8000 DAC
       const ctx = new AudioContextClass({
         sampleRate: 44100,
         latencyHint: 'playback'
@@ -428,7 +542,6 @@ export class Awe32Synth {
       limiter.connect(gain);
       gain.connect(ctx.destination);
 
-      // Silent MediaStream keep-alive <audio> element so Android OS grants Foreground Media Service
       if (typeof ctx.createMediaStreamDestination === 'function') {
         try {
           const silentOsc = ctx.createOscillator();
@@ -465,9 +578,15 @@ export class Awe32Synth {
     const wasmBinary = (await this.getWasmBinary()).slice(0);
     const romCopy = romBuffer.slice(0);
     const bankCopy = bank.buffer.slice(0);
+    const overlayCopy = overlayBank ? overlayBank.buffer.slice(0) : null;
 
-    // Allocate 32 MB onboard DRAM when loading external SF2/SBK with custom samples, or 2 MB when using 1 MB Wave ROM
-    const ramKb = bank.samplesInRom ? 2048 : 28672;
+    const needsDram = !bank.samplesInRom || Boolean(overlayBank && !overlayBank.samplesInRom);
+    const ramKb = needsDram ? 28672 : 2048;
+
+    const transferList: Transferable[] = [wasmBinary, romCopy, bankCopy];
+    if (overlayCopy) {
+      transferList.push(overlayCopy);
+    }
 
     await new Promise<void>((resolve, reject) => {
       node.port.onmessage = (event: MessageEvent<WorkletOutboundMessage>) => {
@@ -477,6 +596,16 @@ export class Awe32Synth {
         if (msg.type === 'READY') {
           this.isWorkletReady = true;
           resolve();
+        } else if (msg.type === 'XMI_CONVERTED' && typeof msg.requestId === 'number') {
+          const pending = this.pendingXmiRequests.get(msg.requestId);
+          if (pending) {
+            this.pendingXmiRequests.delete(msg.requestId);
+            if (msg.smfBuffer) {
+              pending.resolve(msg.smfBuffer);
+            } else {
+              pending.reject(new Error(msg.error || 'Failed to parse XMI in WASM bridge.'));
+            }
+          }
         } else if (msg.type === 'CLOCK' && typeof msg.currentTimeSeconds === 'number') {
           this.currentTimeSeconds = msg.currentTimeSeconds;
         } else if (msg.type === 'ENDED') {
@@ -499,12 +628,15 @@ export class Awe32Synth {
           bankBuffer: bankCopy,
           bankFileName: bank.name,
           samplesInRom: bank.samplesInRom,
+          overlayBankBuffer: overlayCopy,
+          overlayBankFileName: overlayBank?.name ?? null,
+          overlaySamplesInRom: overlayBank?.samplesInRom ?? false,
           driverVariant: bank.driverVariant,
           ramKb,
           reverbPreset: this.reverbPreset,
           chorusPreset: this.chorusPreset
         },
-        [wasmBinary, romCopy, bankCopy]
+        transferList
       );
     });
 
@@ -520,108 +652,69 @@ export class Awe32Synth {
     }
   }
 
+  private convertXmiViaWorklet(xmiBuffer: ArrayBuffer): Promise<ArrayBuffer> {
+    if (!this.workletNode || !this.isWorkletReady) {
+      return Promise.reject(new Error('AWE32 AudioWorklet is not ready to convert XMI.'));
+    }
+
+    const requestId = ++this.xmiRequestSeq;
+    const copy = xmiBuffer.slice(0);
+
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      this.pendingXmiRequests.set(requestId, { resolve, reject });
+      this.workletNode!.port.postMessage(
+        {
+          type: 'CONVERT_XMI',
+          requestId,
+          xmiBuffer: copy
+        },
+        [copy]
+      );
+    });
+  }
+
   /**
-   * Parses a Standard MIDI File buffer into a sample-accurate event timeline
-   * and uploads it directly to the AudioWorklet sequencer.
+   * Parses SMF (.mid), RIFF (.rmi), or Miles XMIDI (.xmi via C++ WASM bridge)
+   * into a lossless, sample-accurate event timeline and uploads it to the AudioWorklet sequencer.
    */
-  public loadMidiBuffer(
+  public async loadMidiBuffer(
     arrayBuffer: ArrayBuffer,
     fallbackTitle = 'UNTITLED.MID'
-  ): { duration: number; title: string } {
+  ): Promise<{ duration: number; title: string; isXmi: boolean }> {
     if (!this.isInitialized || !this.isLoaded) {
       throw new Error('Awe32Synth must be initialized and ROM/Bank loaded before loading MIDI.');
     }
 
-    const midi = new Midi(arrayBuffer);
-    const scheduled: ScheduledMidiEvent[] = [];
+    const isXmi = isXmiBuffer(arrayBuffer);
+    const smfBuffer = isXmi
+      ? await this.convertXmiViaWorklet(arrayBuffer)
+      : unwrapRiffMidi(arrayBuffer);
 
-    let smfPrograms: ScheduledMidiEvent[] = [];
-    try {
-      smfPrograms = extractSmfProgramEvents(arrayBuffer);
-      scheduled.push(...smfPrograms);
-    } catch (err) {
-      console.warn('[AWE32] SMF Program parser fallback:', err);
-    }
+    const parsed = parseSmfTimeline(smfBuffer);
 
-    const hasSmfPrograms = smfPrograms.length > 0;
-
-    midi.tracks.forEach(track => {
-      const channel = track.channel & 0x0f;
-
-      if (!hasSmfPrograms && track.instrument && track.instrument.number !== undefined) {
-        scheduled.push({
-          time: 0,
-          priority: 1,
-          raw: new Uint8Array([0xc0 | channel, track.instrument.number & 0x7f])
-        });
-      }
-
-      if (track.controlChanges) {
-        Object.values(track.controlChanges).forEach(ccList => {
-          ccList.forEach(c => {
-            scheduled.push({
-              time: c.time,
-              priority: 2,
-              raw: new Uint8Array([
-                0xb0 | channel,
-                c.number & 0x7f,
-                Math.max(0, Math.min(127, Math.round(c.value * 127)))
-              ])
-            });
-          });
-        });
-      }
-
-      if (track.pitchBends) {
-        track.pitchBends.forEach(pb => {
-          const bend14 = Math.max(0, Math.min(16383, Math.round((pb.value + 1) * 8191.5)));
-          scheduled.push({
-            time: pb.time,
-            priority: 2,
-            raw: new Uint8Array([0xe0 | channel, bend14 & 0x7f, (bend14 >> 7) & 0x7f])
-          });
-        });
-      }
-
-      track.notes.forEach(note => {
-        const velocity = Math.max(1, Math.min(127, Math.round(note.velocity * 127)));
-        scheduled.push({
-          time: note.time,
-          priority: 4,
-          raw: new Uint8Array([0x90 | channel, note.midi & 0x7f, velocity])
-        });
-        scheduled.push({
-          time: note.time + note.duration,
-          priority: 3,
-          raw: new Uint8Array([0x80 | channel, note.midi & 0x7f, 0])
-        });
-      });
-    });
-
-    scheduled.sort((a, b) => (a.time !== b.time ? a.time - b.time : a.priority - b.priority));
-
-    this.events = scheduled;
-    this.durationSeconds = midi.duration;
+    this.events = parsed.events;
+    this.durationSeconds = parsed.durationSeconds;
     this.currentTimeSeconds = 0;
 
     if (this.workletNode && this.isWorkletReady) {
       this.workletNode.port.postMessage({
         type: 'LOAD_SEQUENCE',
-        events: scheduled,
-        durationSeconds: midi.duration,
+        events: parsed.events,
+        durationSeconds: parsed.durationSeconds,
         loopSingleTrack: this.loopSingleTrack
       });
     } else {
       this.pendingSequenceLoad = {
-        events: scheduled,
-        durationSeconds: midi.duration,
+        events: parsed.events,
+        durationSeconds: parsed.durationSeconds,
         loopSingleTrack: this.loopSingleTrack
       };
     }
 
     return {
-      duration: midi.duration * 1000,
-      title: midi.name || fallbackTitle
+      duration: parsed.durationSeconds * 1000,
+      title: parsed.title || fallbackTitle,
+      isXmi
     };
   }
 

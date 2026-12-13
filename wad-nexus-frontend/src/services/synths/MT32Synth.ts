@@ -2,13 +2,13 @@
  * @file MT32Synth.ts
  * @brief WebAssembly bridge and Web Audio synthesizer wrapper for Munt (Roland MT-32 / CM-32L).
  */
-
-import type { MT32Module } from '../types/mt32emu';
+// src/services/synths/MT32Synth.ts
+import type { MT32Module } from '../../types/mt32emu';
 import {
   mt32RomStorage,
   MT32_REQUIRED_ROMS,
   type MT32RomSetType
-} from './MT32RomStorage';
+} from '../storage/MT32RomStorage';
 
 export type { MT32RomSetType };
 

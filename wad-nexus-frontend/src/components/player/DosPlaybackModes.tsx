@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import { useAudioPlayer } from '../../hooks/useAudioPlayer';
 import './DosPlaybackModes.css';
 
 export const DosPlaybackModes: React.FC = () => {

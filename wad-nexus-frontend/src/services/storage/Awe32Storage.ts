@@ -10,6 +10,7 @@ const DB_NAME = 'wadnexus_awe32_storage';
 const DB_VERSION = 1;
 const STORE_FILES = 'awe32_files';
 const ACTIVE_BANK_KEY = 'wadnexus_awe32_active_bank';
+const OVERLAY_BANK_KEY = 'wadnexus_awe32_overlay_bank';
 const MAX_ZIP_DEPTH = 4;
 const AWE32_WAVE_ROM_SIZE = 1048576; // Exact 1 MB (1024 * 1024 bytes)
 
@@ -32,6 +33,7 @@ export interface Awe32InventoryStatus {
   romName: string | null;
   banks: Omit<StoredAwe32Bank, 'buffer'>[];
   activeBankId: string | null;
+  overlayBankId: string | null;
   isReady: boolean;
 }
 
@@ -48,10 +50,6 @@ function isZipBuffer(fileName: string, buffer: ArrayBuffer): boolean {
   return false;
 }
 
-/**
- * Validates SoundFont 1.0 (.sbk) / 2.x (.sf2) RIFF/sfbk structure, checks
- * whether the bank contains its own `smpl` PCM payload, and returns its byte size.
- */
 function inspectSoundFontBuffer(buffer: ArrayBuffer): {
   valid: boolean;
   hasOwnSampleData: boolean;
@@ -63,7 +61,6 @@ function inspectSoundFontBuffer(buffer: ArrayBuffer): {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
 
-  // Must start with "RIFF" ... "sfbk"
   if (
     bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
     bytes[8] !== 0x73 || bytes[9] !== 0x66 || bytes[10] !== 0x62 || bytes[11] !== 0x6b
@@ -71,7 +68,6 @@ function inspectSoundFontBuffer(buffer: ArrayBuffer): {
     return { valid: false, hasOwnSampleData: false, sampleDataBytes: 0 };
   }
 
-  // Walk RIFF LIST chunks to verify `ifil`/`shdr` and measure `smpl` payload
   const riffEnd = Math.min(buffer.byteLength, 8 + view.getUint32(4, true));
   const pos = 12;
   let hasIfIl = false;
@@ -108,10 +104,7 @@ function inspectSoundFontBuffer(buffer: ArrayBuffer): {
   };
 }
 
-/**
- * Exact magic check from AWE32Emu SoundFont.cpp:
- * `buf.size() >= 7 && std::memcmp(buf.data(), "AIL3MDI", 7) == 0`
- */
+/*
 function isValidMilesMdiDriver(buffer: ArrayBuffer): boolean {
   if (buffer.byteLength < 7) return false;
   const b = new Uint8Array(buffer, 0, 7);
@@ -124,6 +117,33 @@ function isValidMilesMdiDriver(buffer: ArrayBuffer): boolean {
     b[5] === 0x44 && // 'D'
     b[6] === 0x49    // 'I'
   );
+}
+*/
+/**
+ * Locates the "AIL3MDI" header inside 1994 raw (32 KB) or 1995 MZ-wrapped (37 KB+)
+ * Miles Sound System .MDI drivers and returns a buffer starting at "AIL3MDI"
+ * so both storage validation and C++ SoundFont.cpp recognize it cleanly.
+ */
+function normalizeMilesMdiDriver(buffer: ArrayBuffer): ArrayBuffer | null {
+  if (buffer.byteLength < 7) return null;
+  const bytes = new Uint8Array(buffer);
+  const searchLimit = Math.min(bytes.length - 7, 8192);
+
+  for (let i = 0; i <= searchLimit; i++) {
+    if (
+      bytes[i] === 0x41 &&     // 'A'
+      bytes[i + 1] === 0x49 && // 'I'
+      bytes[i + 2] === 0x4c && // 'L'
+      bytes[i + 3] === 0x33 && // '3'
+      bytes[i + 4] === 0x4d && // 'M'
+      bytes[i + 5] === 0x44 && // 'D'
+      bytes[i + 6] === 0x49    // 'I'
+    ) {
+      return i === 0 ? buffer : buffer.slice(i);
+    }
+  }
+
+  return null;
 }
 
 function openAwe32Database(): Promise<IDBDatabase> {
@@ -221,7 +241,7 @@ async function collectCandidatesFromZip(
       continue;
     }
 
-    if (/\.(txt|nfo|md|pdf|exe|com|bat|mid|syx|png|jpg|jpeg|xml|sqlite|torrent)$/i.test(baseName)) {
+    if (/\.(txt|nfo|md|pdf|exe|com|bat|mid|midi|rmi|xmi|syx|png|jpg|jpeg|xml|sqlite|torrent)$/i.test(baseName)) {
       continue;
     }
 
@@ -267,11 +287,18 @@ export const awe32Storage = {
           activeBankId = null;
         }
 
+        let overlayBankId = localStorage.getItem(OVERLAY_BANK_KEY);
+        if (!overlayBankId || overlayBankId === activeBankId || !banks.some(b => b.id === overlayBankId)) {
+          overlayBankId = null;
+          localStorage.removeItem(OVERLAY_BANK_KEY);
+        }
+
         resolve({
           hasRom: Boolean(rom),
           romName: rom ? rom.name : null,
           banks,
           activeBankId,
+          overlayBankId,
           isReady: Boolean(rom) && banks.length > 0
         });
       };
@@ -286,6 +313,7 @@ export const awe32Storage = {
   async getActiveBuffers(): Promise<{
     romBuffer: ArrayBuffer;
     bank: StoredAwe32Bank;
+    overlayBank: StoredAwe32Bank | null;
   } | null> {
     const status = await this.getInventoryStatus();
     if (!status.isReady || !status.activeBankId) return null;
@@ -296,6 +324,7 @@ export const awe32Storage = {
       const store = tx.objectStore(STORE_FILES);
       const romReq = store.get('ROM_1MB');
       const bankReq = store.get(status.activeBankId!);
+      const overlayReq = status.overlayBankId ? store.get(status.overlayBankId) : null;
 
       tx.oncomplete = () => {
         db.close();
@@ -305,7 +334,8 @@ export const awe32Storage = {
         }
         resolve({
           romBuffer: romReq.result.buffer as ArrayBuffer,
-          bank: bankReq.result as StoredAwe32Bank
+          bank: bankReq.result as StoredAwe32Bank,
+          overlayBank: (overlayReq?.result?.buffer ? (overlayReq.result as StoredAwe32Bank) : null)
         });
       };
 
@@ -318,12 +348,24 @@ export const awe32Storage = {
 
   setActiveBank(bankId: string): void {
     localStorage.setItem(ACTIVE_BANK_KEY, bankId);
+    if (localStorage.getItem(OVERLAY_BANK_KEY) === bankId) {
+      localStorage.removeItem(OVERLAY_BANK_KEY);
+    }
+  },
+
+  setOverlayBank(bankId: string | null): void {
+    if (!bankId) {
+      localStorage.removeItem(OVERLAY_BANK_KEY);
+    } else {
+      localStorage.setItem(OVERLAY_BANK_KEY, bankId);
+    }
   },
 
   async importFiles(
     fileList: FileList | File[]
   ): Promise<{ importedCount: number; inventory: Awe32InventoryStatus }> {
     const files = Array.from(fileList);
+    const existingStatus = await this.getInventoryStatus();
     const candidates: ExtractedCandidate[] = [];
 
     for (const file of files) {
@@ -344,11 +386,12 @@ export const awe32Storage = {
 
     let importedCount = 0;
     const records: Array<Record<string, unknown>> = [];
+    const importedBanks: Array<{ id: string; isDriverMdi: boolean }> = [];
 
     for (const { fileName, buffer } of candidates) {
       const lower = fileName.toLowerCase();
 
-      // 1. Exact 1 MB (1,048,576 bytes) EMU8000 Wave ROM (awe32.raw / awe32.rom / awe32.bin)
+      // 1. Exact 1 MB (1,048,576 bytes) EMU8000 Wave ROM
       if (
         buffer.byteLength === AWE32_WAVE_ROM_SIZE &&
         (lower.endsWith('.raw') || lower.endsWith('.rom') || lower.endsWith('.bin'))
@@ -363,7 +406,7 @@ export const awe32Storage = {
         continue;
       }
 
-      // 2. SoundFont 1.0 (.sbk) or SoundFont 2.x (.sf2) verified via RIFF/ifil/shdr/smpl walk
+      // 2. SoundFont 1.0 (.sbk) or SoundFont 2.x (.sf2)
       if (lower.endsWith('.sbk') || lower.endsWith('.sf2')) {
         const sf = inspectSoundFontBuffer(buffer);
         if (sf.valid) {
@@ -383,13 +426,14 @@ export const awe32Storage = {
             driverVariant: 0,
             buffer
           });
-          localStorage.setItem(ACTIVE_BANK_KEY, bankId);
+          importedBanks.push({ id: bankId, isDriverMdi: false });
           importedCount++;
           continue;
         }
       }
 
-      // 3. DOS Miles Sound System driver (exact "AIL3MDI" 7-byte header check)
+      /*
+      // 3. DOS Miles Sound System driver ("AIL3MDI")
       if (lower.endsWith('.mdi') && isValidMilesMdiDriver(buffer)) {
         const bankId = `BANK_${fileName.toUpperCase()}`;
         records.push({
@@ -400,8 +444,57 @@ export const awe32Storage = {
           driverVariant: 1,
           buffer
         });
-        localStorage.setItem(ACTIVE_BANK_KEY, bankId);
+        importedBanks.push({ id: bankId, isDriverMdi: true });
         importedCount++;
+      }
+      */
+      // 3. DOS Miles Sound System driver ("AIL3MDI" at offset 0 or after 1995 MZ stub)
+      if (lower.endsWith('.mdi')) {
+        const normalizedMdi = normalizeMilesMdiDriver(buffer);
+        if (normalizedMdi) {
+          const bankId = `BANK_${fileName.toUpperCase()}`;
+          records.push({
+            id: bankId,
+            name: fileName,
+            size: buffer.byteLength,
+            samplesInRom: true,
+            driverVariant: 1,
+            buffer: normalizedMdi
+          });
+          importedBanks.push({ id: bankId, isDriverMdi: true });
+          importedCount++;
+        }
+      }
+    }
+    /*
+    if (importedBanks.length > 0) {
+      const mdiBank = importedBanks.find(b => b.isDriverMdi);
+      if (mdiBank) {
+        localStorage.setItem(ACTIVE_BANK_KEY, mdiBank.id);
+        const nonMdi = importedBanks.find(b => !b.isDriverMdi);
+        if (nonMdi) {
+          localStorage.setItem(OVERLAY_BANK_KEY, nonMdi.id);
+        }
+      } else if (!existingStatus.activeBankId) {
+        localStorage.setItem(ACTIVE_BANK_KEY, importedBanks[0].id);
+        if (importedBanks.length > 1) {
+          localStorage.setItem(OVERLAY_BANK_KEY, importedBanks[1].id);
+        }
+      } else {
+        // Keep the existing base bank (e.g. SBAWE32.MDI) and auto-layer the newly added bank on top
+        const newOverlay = importedBanks[importedBanks.length - 1];
+        if (newOverlay.id !== existingStatus.activeBankId) {
+          localStorage.setItem(OVERLAY_BANK_KEY, newOverlay.id);
+        }
+      }
+    }
+    */
+   if (importedBanks.length > 0) {
+      // Only the very first time (when no BASE bank is present) selecting an initial BASE, so that the synthesizer can start up.
+      if (!existingStatus.activeBankId) {
+        const mdiBank = importedBanks.find(b => b.isDriverMdi);
+        const initialBase = mdiBank ?? importedBanks[0];
+        localStorage.setItem(ACTIVE_BANK_KEY, initialBase.id);
       }
     }
 
@@ -432,6 +525,7 @@ export const awe32Storage = {
 
   async clearAll(): Promise<void> {
     localStorage.removeItem(ACTIVE_BANK_KEY);
+    localStorage.removeItem(OVERLAY_BANK_KEY);
     const db = await openAwe32Database();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_FILES, 'readwrite');
