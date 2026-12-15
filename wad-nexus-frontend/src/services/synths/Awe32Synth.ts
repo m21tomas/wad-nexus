@@ -18,6 +18,10 @@ interface ScheduledMidiEvent {
 interface WorkletOutboundMessage {
   type: 'READY' | 'CLOCK' | 'ENDED' | 'ERROR' | 'XMI_CONVERTED' | 'SF2_EXPORTED' | 'HARDWARE_STATE';
   currentTimeSeconds?: number;
+  peaks?: number[];
+  programs?: number[];
+  pans?: number[];
+  activeChannels?: boolean[];
   message?: string;
   requestId?: number;
   smfBuffer?: ArrayBuffer;
@@ -25,6 +29,13 @@ interface WorkletOutboundMessage {
   dramUsedBytes?: number;
   dramTotalBytes?: number;
   error?: string;
+}
+
+export interface Awe32MixerTelemetry {
+  peaks: number[];
+  programs: number[];
+  pans: number[];
+  activeChannels: boolean[];
 }
 
 export interface Awe32DramTelemetry {
@@ -360,6 +371,50 @@ export class Awe32Synth {
 
   private initPromise: Promise<void> | null = null;
   private activeLoadPromise: Promise<boolean> | null = null;
+
+  private onMixerTelemetryCallback: ((telemetry: Awe32MixerTelemetry) => void) | null = null;
+
+  public setOnMixerTelemetry(callback: ((telemetry: Awe32MixerTelemetry) => void) | null): void {
+    this.onMixerTelemetryCallback = callback;
+  }
+
+  public setChannelMask(mask: number): void {
+    this.workletNode?.port.postMessage({
+      type: 'SET_CHANNEL_MASK',
+      mask: mask & 0xffff
+    });
+  }
+
+  public setChannelVolume(channel: number, volume: number): void {
+    this.workletNode?.port.postMessage({
+      type: 'SET_CHANNEL_VOLUME',
+      channel: channel & 0x0f,
+      volume
+    });
+  }
+
+  public setChannelPan(channel: number, pan: number): void {
+    this.workletNode?.port.postMessage({
+      type: 'SET_CHANNEL_PAN',
+      channel: channel & 0x0f,
+      pan,
+      resetToTrack: false
+    });
+  }
+
+  public resetChannelPan(channel: number): void {
+    this.workletNode?.port.postMessage({
+      type: 'SET_CHANNEL_PAN',
+      channel: channel & 0x0f,
+      resetToTrack: true
+    });
+  }
+
+  public resetAllChannelMixers(): void {
+    this.workletNode?.port.postMessage({
+      type: 'RESET_CHANNEL_MIXERS'
+    });
+  }
 
   public isRomAndBankLoaded(): boolean {
     return this.isLoaded && this.isWorkletReady;
@@ -824,6 +879,20 @@ export class Awe32Synth {
           }
         } else if (msg.type === 'CLOCK' && typeof msg.currentTimeSeconds === 'number') {
           this.currentTimeSeconds = msg.currentTimeSeconds;
+          if (
+            this.onMixerTelemetryCallback &&
+            msg.peaks &&
+            msg.programs &&
+            msg.pans &&
+            msg.activeChannels
+          ) {
+            this.onMixerTelemetryCallback({
+              peaks: msg.peaks,
+              programs: msg.programs,
+              pans: msg.pans,
+              activeChannels: msg.activeChannels
+            });
+          }
         } else if (msg.type === 'ENDED') {
           if (this.onEndedCallback) {
             this.onEndedCallback();

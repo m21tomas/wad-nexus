@@ -24,7 +24,7 @@ export interface ConvertedMidiResult {
 }
 
 export interface ConvertContainerOptions {
-    /** Mute Miles XMIDI CC 119 = 0 layers via CC 11 = 0 (default: true) */
+    /** Mute Miles XMIDI CC 119 = 0 layers via CC 11 = 0 (default: false — layers ON) */
     muteXmiTriggers?: boolean;
     /** Sequence index for multi-song XMI archives (default: 0) */
     xmiSequenceIndex?: number;
@@ -310,7 +310,7 @@ function parseXmiContainer(
 ): ConvertedMidiResult {
     const bytes = new Uint8Array(buffer);
     const view = new DataView(buffer);
-    const muteXmiTriggers = options.muteXmiTriggers ?? true;
+    const muteXmiTriggers = options.muteXmiTriggers ?? false;
     const requestedSeqIndex = Math.max(0, options.xmiSequenceIndex ?? 0);
 
     const outerTimbEntries: Array<{ patch: number; bank: number }> = [];

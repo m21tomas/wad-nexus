@@ -1,0 +1,498 @@
+/* src/components/player/MidiChannelMixer.css */
+
+.midi-mixer-rack {
+    margin-top: 8px;
+    background: linear-gradient(180deg, #0d1117 0%, #090c10 100%);
+    border: 1px solid #26303d;
+    border-radius: 4px;
+    padding: 9px 8px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    font-family: 'Courier New', Courier, monospace;
+}
+
+.midi-mixer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-bottom: 7px;
+    border-bottom: 1px solid #1e2733;
+}
+
+.midi-mixer-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.midi-mixer-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #93c5fd;
+    text-transform: uppercase;
+}
+
+.midi-mixer-active-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: #131c26;
+    border: 1px solid #2b3a4d;
+    color: #38bdf8;
+}
+
+.midi-mixer-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.midi-mixer-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 7px;
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #cbd5e1;
+    background: linear-gradient(180deg, #1e2631 0%, #141a22 100%);
+    border: 1px solid #334155;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.midi-mixer-tool-btn:hover:not(:disabled) {
+    border-color: #60a5fa;
+    color: #ffffff;
+}
+
+.midi-mixer-tool-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.midi-mixer-tool-btn.is-active {
+    border-color: #22c55e;
+    color: #bbf7d0;
+    background: linear-gradient(180deg, #132a1e 0%, #0d1f16 100%);
+}
+
+.midi-mixer-tool-btn.is-warning-active {
+    border-color: #f59e0b;
+    color: #fde68a;
+    background: linear-gradient(180deg, #2b1f0e 0%, #1d1409 100%);
+}
+
+.midi-mixer-led {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #475569;
+    flex-shrink: 0;
+}
+
+.midi-mixer-tool-btn.is-active .midi-mixer-led {
+    background: #22c55e;
+    box-shadow: 0 0 6px #22c55e;
+}
+
+.midi-mixer-tool-btn.is-warning-active .midi-mixer-led {
+    background: #f59e0b;
+    box-shadow: 0 0 6px #f59e0b;
+}
+
+/* 16-Channel Grid */
+.midi-mixer-grid {
+    display: grid;
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+    gap: 4px;
+    margin-top: 9px;
+}
+
+@media (max-width: 960px) {
+    .midi-mixer-grid {
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+        gap: 6px;
+    }
+}
+
+@media (max-width: 520px) {
+    .midi-mixer-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+.midi-ch-strip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: linear-gradient(180deg, #131922 0%, #0d1117 100%);
+    border: 1px solid #222c3a;
+    border-radius: 3px;
+    padding: 6px 2px 7px;
+    transition: opacity 0.15s ease, border-color 0.15s ease;
+    user-select: none;
+}
+
+.midi-ch-strip.is-unused {
+    opacity: 0.55;
+}
+
+.midi-ch-strip.is-muted {
+    border-color: #3f1d24;
+    background: linear-gradient(180deg, #171216 0%, #0d0b0e 100%);
+}
+
+.midi-ch-strip.is-soloed {
+    border-color: #b45309;
+    box-shadow: inset 0 0 8px rgba(245, 158, 11, 0.12);
+}
+
+.midi-ch-num-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+    margin-bottom: 4px;
+}
+
+.midi-ch-num {
+    font-size: 10px;
+    font-weight: 700;
+    color: #94a3b8;
+    line-height: 1;
+}
+
+.midi-ch-strip.is-drums .midi-ch-num {
+    color: #fbbf24;
+}
+
+.midi-ch-note-led {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #1e293b;
+    transition: background-color 0.06s linear, box-shadow 0.06s linear;
+}
+
+.midi-ch-note-led.is-lit {
+    background: #22c55e;
+    box-shadow: 0 0 6px #22c55e;
+}
+
+.midi-ch-strip.is-muted .midi-ch-note-led.is-lit {
+    background: #64748b;
+    box-shadow: none;
+}
+
+/* Mute / Solo Button Pair */
+.midi-ch-ms-row {
+    display: flex;
+    gap: 2px;
+    width: 100%;
+    padding: 0 2px;
+    margin-bottom: 5px;
+}
+
+.midi-ch-ms-btn {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 19px;
+    padding: 2px 0 0 0;
+    font-family: inherit;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    color: #64748b;
+    background: #0b0f14;
+    border: 1px solid #26303d;
+    border-radius: 2px;
+    cursor: pointer;
+    transition: all 0.12s ease;
+}
+
+.midi-ch-ms-btn:hover:not(:disabled) {
+    color: #e2e8f0;
+    border-color: #475569;
+}
+
+.midi-ch-ms-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+}
+
+.midi-ch-ms-btn.is-mute-on {
+    color: #fecaca;
+    background: #7f1d1d;
+    border-color: #ef4444;
+    box-shadow: 0 0 5px rgba(239, 68, 68, 0.45);
+}
+
+.midi-ch-ms-btn.is-solo-on {
+    color: #fef3c7;
+    background: #78350f;
+    border-color: #f59e0b;
+    box-shadow: 0 0 5px rgba(245, 158, 11, 0.45);
+}
+
+/* Stereo Pan (CC 10) Section */
+.midi-ch-pan-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    padding: 3px 3px 4px;
+    margin-bottom: 4px;
+    border-top: 1px solid #1a222d;
+    border-bottom: 1px solid #1a222d;
+    background: rgba(7, 10, 14, 0.45);
+}
+
+.midi-ch-pan-val {
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #64748b;
+    line-height: 1;
+    margin-bottom: 3px;
+}
+
+.midi-ch-pan-val.is-panned {
+    color: #38bdf8;
+}
+
+.midi-pan-slot {
+    position: relative;
+    width: 100%;
+    height: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.midi-pan-center-tick {
+    position: absolute;
+    left: 50%;
+    top: 1px;
+    bottom: 1px;
+    width: 1px;
+    background: rgba(148, 163, 184, 0.4);
+    pointer-events: none;
+}
+
+.midi-ch-pan-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 12px;
+    background: transparent;
+    cursor: pointer;
+    margin: 0;
+    position: relative;
+    z-index: 1;
+}
+
+.midi-ch-pan-slider:disabled {
+    cursor: not-allowed;
+}
+
+.midi-ch-pan-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    background: #070a0e;
+    border: 1px solid #293548;
+    border-radius: 1px;
+}
+
+.midi-ch-pan-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 6px;
+    height: 10px;
+    margin-top: -4.5px;
+    border-radius: 1px;
+    background: linear-gradient(180deg, #bae6fd 0%, #38bdf8 60%, #0284c7 100%);
+    border: 1px solid #0f172a;
+}
+
+.midi-ch-pan-slider:hover:not(:disabled)::-webkit-slider-thumb {
+    background: linear-gradient(180deg, #ffffff 0%, #7dd3fc 60%, #0ea5e9 100%);
+}
+
+.midi-ch-pan-slider::-moz-range-track {
+    height: 3px;
+    background: #070a0e;
+    border: 1px solid #293548;
+    border-radius: 1px;
+}
+
+.midi-ch-pan-slider::-moz-range-thumb {
+    width: 6px;
+    height: 10px;
+    border-radius: 1px;
+    background: linear-gradient(180deg, #bae6fd 0%, #38bdf8 60%, #0284c7 100%);
+    border: 1px solid #0f172a;
+}
+
+/* Fader + Vertical VU Well (+10% proportional height) */
+.midi-ch-fader-well {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 84px;
+    width: 100%;
+    padding: 3px 0;
+}
+
+.midi-vu-track {
+    box-sizing: border-box;
+    width: 4px;
+    height: 76px;
+    background: #070a0e;
+    border: 1px solid #1e293b;
+    border-radius: 1px;
+    display: flex;
+    flex-direction: column-reverse;
+    overflow: hidden;
+}
+
+.midi-vu-fill {
+    width: 100%;
+    background: linear-gradient(
+        0deg,
+        #16a34a 0%,
+        #22c55e 60%,
+        #facc15 78.7%,
+        #f97316 89.5%,
+        #ff1f1f 100%
+    );
+    background-size: 100% 74px;
+    background-position: bottom center;
+    background-repeat: no-repeat;
+    transition: height 0.06s linear;
+}
+
+.midi-ch-strip.is-muted .midi-vu-fill {
+    background: #334155;
+}
+
+.midi-fader-slot {
+    position: relative;
+    width: 18px;
+    height: 76px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Unity (100) tick mark */
+.midi-fader-unity-mark {
+    position: absolute;
+    top: 21%;
+    left: 1px;
+    right: 1px;
+    height: 1px;
+    background: rgba(148, 163, 184, 0.35);
+    pointer-events: none;
+}
+
+.midi-ch-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 76px;
+    height: 16px;
+    background: transparent;
+    transform: rotate(-90deg);
+    cursor: pointer;
+    margin: 0;
+}
+
+.midi-ch-slider:disabled {
+    cursor: not-allowed;
+}
+
+.midi-ch-slider::-webkit-slider-runnable-track {
+    height: 4px;
+    background: #070a0e;
+    border: 1px solid #293548;
+    border-radius: 2px;
+}
+
+.midi-ch-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 10px;
+    height: 14px;
+    margin-top: -6px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #e2e8f0 0%, #94a3b8 50%, #64748b 100%);
+    border: 1px solid #0f172a;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.midi-ch-slider:hover:not(:disabled)::-webkit-slider-thumb {
+    background: linear-gradient(180deg, #ffffff 0%, #cbd5e1 50%, #94a3b8 100%);
+}
+
+.midi-ch-slider::-moz-range-track {
+    height: 4px;
+    background: #070a0e;
+    border: 1px solid #293548;
+    border-radius: 2px;
+}
+
+.midi-ch-slider::-moz-range-thumb {
+    width: 10px;
+    height: 14px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #e2e8f0 0%, #94a3b8 50%, #64748b 100%);
+    border: 1px solid #0f172a;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+/* Footer Readouts */
+.midi-ch-vol-val {
+    margin-top: 4px;
+    font-size: 9px;
+    font-weight: 700;
+    color: #cbd5e1;
+    line-height: 1;
+}
+
+.midi-ch-prog-badge {
+    margin-top: 4px;
+    width: calc(100% - 4px);
+    text-align: center;
+    font-size: 8px;
+    font-weight: 700;
+    padding: 1px 0;
+    border-radius: 2px;
+    background: #080b10;
+    border: 1px solid #1e293b;
+    color: #4ade80;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.midi-ch-strip.is-drums .midi-ch-prog-badge {
+    color: #fbbf24;
+}
+
+.midi-ch-prog-badge.is-xmi-muted {
+    color: #f59e0b;
+    border-color: #78350f;
+    background: #1c1208;
+}

@@ -6,6 +6,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { sc55Synth, type SC55RomSetType } from '../../services/synths/SC55Synth';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { useGlobalXmiSettings, getGlobalMuteXmiTriggers } from '../../hooks/useGlobalXmiSettings';
 import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import { SC55FrontPanel } from './SC55FrontPanel';
 import { sc55RomStorage, type SC55RomInventoryStatus } from '../../services/storage/SC55RomStorage';
@@ -72,13 +73,13 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
 
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
     const rawBufferCacheRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const { muteXmiTriggers, setMuteXmiTriggers } = useGlobalXmiSettings();
     const [xmiState, setXmiState] = useState<{
         url: string;
         sequenceCount: number;
         sequenceIndex: number;
         sequenceTitle: string;
         hasXmiTriggers: boolean;
-        muteXmiTriggers: boolean;
     } | null>(null);
 
     // Synchronize zero-gap single-track loop mode with SC-55 WASM audio renderer
@@ -308,7 +309,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
 
             const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
             const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
-            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? getGlobalMuteXmiTriggers();
 
             const detectedMode = detectMidiMode(arrayBuffer);
             setMidiMode(detectedMode);
@@ -325,8 +326,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                     sequenceCount: containerInfo.sequenceCount,
                     sequenceIndex: containerInfo.sequenceIndex,
                     sequenceTitle: containerInfo.sequenceTitle,
-                    hasXmiTriggers: containerInfo.hasXmiTriggers,
-                    muteXmiTriggers: targetMuteTriggers
+                    hasXmiTriggers: containerInfo.hasXmiTriggers
                 });
             } else {
                 setXmiState(null);
@@ -459,10 +459,21 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
     }, [playbackState.activeEngine, playbackState.isPaused, startPlayback]);
 
     const handleToggleXmiTriggers = useCallback(() => {
-        const currentMute = activeXmi?.muteXmiTriggers ?? true;
-        const keepPaused = playbackState.activeEngine === 'sc55' && playbackState.isPaused;
-        void startPlayback(0, keepPaused, { muteXmiTriggers: !currentMute });
-    }, [activeXmi, playbackState.activeEngine, playbackState.isPaused, startPlayback]);
+        const nextMute = !muteXmiTriggers;
+        setMuteXmiTriggers(nextMute);
+
+        if (playbackState.activeEngine === 'sc55' && (playbackState.isPlaying || playbackState.isPaused)) {
+            const currentPos = sc55Synth.getCurrentTimeSeconds();
+            void startPlayback(currentPos, playbackState.isPaused, { muteXmiTriggers: nextMute });
+        }
+    }, [
+        muteXmiTriggers,
+        setMuteXmiTriggers,
+        playbackState.activeEngine,
+        playbackState.isPlaying,
+        playbackState.isPaused,
+        startPlayback
+    ]);
 
     return (
         <div className="dos-player-card">
@@ -595,7 +606,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                         xmiSequenceIndex={activeXmi?.sequenceIndex ?? 0}
                         xmiSequenceTitle={activeXmi?.sequenceTitle ?? ''}
                         hasXmiTriggers={activeXmi?.hasXmiTriggers ?? false}
-                        muteXmiTriggers={activeXmi?.muteXmiTriggers ?? true}
+                        muteXmiTriggers={muteXmiTriggers}
                         onXmiSequenceChange={handleXmiSequenceChange}
                         onToggleXmiTriggers={handleToggleXmiTriggers}
                     />

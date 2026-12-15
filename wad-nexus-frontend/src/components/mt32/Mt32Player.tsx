@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Midi } from '@tonejs/midi';
 import { mt32Synth } from '../../services/synths/MT32Synth';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { usePersistentSynthMixer } from '../../hooks/usePersistentSynthMixer';
+import { useGlobalXmiSettings, getGlobalMuteXmiTriggers } from '../../hooks/useGlobalXmiSettings';
 import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import {
     mt32RomStorage,
@@ -18,6 +20,7 @@ import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
 import { RiffMetadataRows } from '../player/RiffMetadataRows';
 import type { CatalogTrack } from '../../data/musicCatalog';
 import { convertContainerToSmf } from '../../services/midiContainerConverter';
+import { MidiChannelMixer } from '../player/MidiChannelMixer';
 import '../opl3/ChiptunePlayer.css';
 
 interface Mt32PlayerProps {
@@ -56,6 +59,15 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         registerStereoTap
     } = useAudioPlayer();
 
+    const {
+        mixerState,
+        setMutes,
+        setSolos,
+        setUserVolumes,
+        setUserPanOffsets,
+        toggleExpanded
+    } = usePersistentSynthMixer('mt32');
+
     const [romSet, setRomSet] = useState<MT32RomSetType>(() => {
         if (mt32Synth.isReadyForSet('cm32l')) return 'cm32l';
         if (mt32Synth.isReadyForSet('mt32')) return 'mt32';
@@ -93,14 +105,82 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
     const rawBufferCacheRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const { muteXmiTriggers, setMuteXmiTriggers } = useGlobalXmiSettings();
     const [xmiState, setXmiState] = useState<{
         url: string;
         sequenceCount: number;
         sequenceIndex: number;
         sequenceTitle: string;
         hasXmiTriggers: boolean;
-        muteXmiTriggers: boolean;
     } | null>(null);
+
+    const { mutes, solos, userVolumes: channelVolumes, isExpanded } = mixerState;
+    const [channelPans, setChannelPans] = useState<number[]>(() =>
+        Array.from({ length: 16 }, (_, ch) => Math.max(0, Math.min(127, 64 + mixerState.userPanOffsets[ch])))
+    );
+    const [channelPeaks, setChannelPeaks] = useState<number[]>(() => Array(16).fill(0));
+    const [channelPrograms, setChannelPrograms] = useState<number[]>(() => Array(16).fill(0));
+    const [activeChannels, setActiveChannels] = useState<boolean[]>(() => Array(16).fill(false));
+
+    const mutesRef = useRef<boolean[]>(mixerState.mutes);
+    const solosRef = useRef<boolean[]>(mixerState.solos);
+    const userVolRef = useRef<number[]>(mixerState.userVolumes);
+    const trackVolRef = useRef<number[]>(Array(16).fill(100));
+    const userPanOffsetRef = useRef<number[]>(mixerState.userPanOffsets);
+    const trackPanRef = useRef<number[]>(Array(16).fill(64));
+    const programsRef = useRef<number[]>(Array(16).fill(0));
+    const peaksRef = useRef<number[]>(Array(16).fill(0));
+    const activeChannelsRef = useRef<boolean[]>(Array(16).fill(false));
+    const meterTickCounterRef = useRef<number>(0);
+
+    const dispatchMt32Short = useCallback((status: number, d1: number, d2: number) => {
+        const type = status & 0xf0;
+        const ch = status & 0x0f;
+
+        if (type === 0x90) {
+            if (d2 === 0) {
+                mt32Synth.sendMidiShort(0x80 | ch, d1, 0);
+            } else {
+                activeChannelsRef.current[ch] = true;
+                const normVel = Math.max(0.15, Math.min(1, d2 / 127));
+                if (normVel > peaksRef.current[ch]) {
+                    peaksRef.current[ch] = normVel;
+                }
+                const anySolo = solosRef.current.some(Boolean);
+                const isAudible = anySolo
+                    ? solosRef.current[ch] && !mutesRef.current[ch]
+                    : !mutesRef.current[ch];
+                if (isAudible) {
+                    mt32Synth.sendMidiShort(0x90 | ch, d1, d2);
+                }
+            }
+        } else if (type === 0x80) {
+            mt32Synth.sendMidiShort(0x80 | ch, d1, d2);
+        } else if (type === 0xb0) {
+            if (d1 === 7) {
+                trackVolRef.current[ch] = d2;
+                const effectiveVol = Math.max(
+                    0,
+                    Math.min(127, Math.round((d2 * userVolRef.current[ch]) / 100))
+                );
+                mt32Synth.sendMidiShort(0xb0 | ch, 7, effectiveVol);
+            } else if (d1 === 10) {
+                trackPanRef.current[ch] = d2;
+                const effectivePan = Math.max(
+                    0,
+                    Math.min(127, d2 + userPanOffsetRef.current[ch])
+                );
+                mt32Synth.sendMidiShort(0xb0 | ch, 10, effectivePan);
+            } else {
+                mt32Synth.sendMidiShort(status, d1, d2);
+            }
+        } else if (type === 0xc0) {
+            programsRef.current[ch] = d1 & 0x7f;
+            mt32Synth.sendMidiShort(0xc0 | ch, d1, 0);
+        } else {
+            mt32Synth.sendMidiShort(status, d1, d2);
+        }
+    }, []);
 
     const parseMt32LcdText = (bytes: Uint8Array): string | null => {
         for (let i = 0; i < bytes.length - 8; i++) {
@@ -167,6 +247,22 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         silenceAllNotes();
         handleSysEx(createMt32ResetSysEx());
         setLcdDisplay(targetSet === 'cm32l' ? 'ROLAND CM-32L READY' : 'ROLAND MT-32 READY');
+
+        trackVolRef.current.fill(100);
+        trackPanRef.current.fill(64);
+        programsRef.current.fill(0);
+        peaksRef.current.fill(0);
+        activeChannelsRef.current.fill(false);
+        meterTickCounterRef.current = 0;
+
+        setChannelPeaks(Array(16).fill(0));
+        setChannelPrograms(Array(16).fill(0));
+        setActiveChannels(Array(16).fill(false));
+        setChannelPans(
+            Array.from({ length: 16 }, (_, ch) =>
+                Math.max(0, Math.min(127, 64 + userPanOffsetRef.current[ch]))
+            )
+        );
     }, [silenceAllNotes, createMt32ResetSysEx, handleSysEx]);
 
     const parseMidiEvents = useCallback((buffer: ArrayBuffer): { events: MidiEvent[]; duration: number } => {
@@ -252,6 +348,9 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 // Ignore disconnect errors
             }
         }
+
+        peaksRef.current.fill(0);
+        setChannelPeaks(Array(16).fill(0));
 
         parsedEventsRef.current = [];
         eventIndexRef.current = 0;
@@ -423,18 +522,27 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         }
 
         lastProgramChanges.forEach((prog, channel) => {
-            mt32Synth.sendMidiShort(0xC0 | channel, prog, 0);
+            // mt32Synth.sendMidiShort(0xC0 | channel, prog, 0);
+            dispatchMt32Short(0xC0 | channel, prog, 0);
         });
 
         lastCC.forEach((raw) => {
-            mt32Synth.sendMidiShort(raw[0], raw[1], raw[2] || 0);
+            // mt32Synth.sendMidiShort(raw[0], raw[1], raw[2] || 0);
+            dispatchMt32Short(raw[0], raw[1], raw[2] || 0);
         });
 
         eventIndexRef.current = newIdx;
         pausedTimeRef.current = targetSeconds;
         startTimeRef.current = Date.now() - (targetSeconds * 1000);
         mt32Synth.setCurrentTimeSeconds(targetSeconds);
-    }, [silenceAllNotes, handleSysEx]);
+
+        setChannelPrograms([...programsRef.current]);
+        setChannelPans(
+            Array.from({ length: 16 }, (_, ch) =>
+                Math.max(0, Math.min(127, trackPanRef.current[ch] + userPanOffsetRef.current[ch]))
+            )
+        );
+    }, [silenceAllNotes, handleSysEx, dispatchMt32Short]);
 
     const handleSeek = useCallback((targetSeconds: number) => {
         if (parsedEventsRef.current.length === 0) return;
@@ -463,13 +571,32 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 if (ev.type === 'sysEx' && ev.bytes) {
                     handleSysEx(ev.bytes);
                 } else {
-                    mt32Synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
+                    // mt32Synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
+                    dispatchMt32Short(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
                 }
                 eventIndexRef.current++;
             }
 
             const totalSec = durationSecondsRef.current;
             const isSingleTrackLoop = repeatModeRef.current && !playAllModeRef.current;
+
+            meterTickCounterRef.current = (meterTickCounterRef.current + 1) % 3;
+            if (meterTickCounterRef.current === 0) {
+                const effectivePans = Array.from({ length: 16 }, (_, ch) =>
+                    Math.max(0, Math.min(127, trackPanRef.current[ch] + userPanOffsetRef.current[ch]))
+                );
+                setChannelPeaks([...peaksRef.current]);
+                setChannelPrograms([...programsRef.current]);
+                setChannelPans(effectivePans);
+                setActiveChannels([...activeChannelsRef.current]);
+
+                for (let ch = 0; ch < 16; ch++) {
+                    peaksRef.current[ch] *= 0.82;
+                    if (peaksRef.current[ch] < 0.01) {
+                        peaksRef.current[ch] = 0;
+                    }
+                }
+            }
 
             if (
                 isSingleTrackLoop &&
@@ -480,7 +607,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             ) {
                 const overflow = elapsed - totalSec;
                 for (let ch = 0; ch < 16; ch++) {
-                    mt32Synth.sendMidiShort(0xB0 | ch, 123, 0);
+                    // mt32Synth.sendMidiShort(0xB0 | ch, 123, 0);
+                    dispatchMt32Short(0xB0 | ch, 123, 0);
                 }
                 eventIndexRef.current = 0;
                 startTimeRef.current = Date.now() - overflow * 1000;
@@ -494,7 +622,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                     if (ev.type === 'sysEx' && ev.bytes) {
                         handleSysEx(ev.bytes);
                     } else {
-                        mt32Synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
+                        // mt32Synth.sendMidiShort(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
+                        dispatchMt32Short(ev.raw[0], ev.raw[1], ev.raw[2] || 0);
                     }
                     eventIndexRef.current++;
                 }
@@ -510,7 +639,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                 notifyTrackEnded();
             }
         }, 15);
-    }, [handleSysEx, setPlaybackState, stopPlayback, notifyTrackEnded]);
+    }, [handleSysEx, setPlaybackState, stopPlayback, notifyTrackEnded, dispatchMt32Short]);
 
     const handlePause = useCallback(() => {
         if (timerRef.current) {
@@ -519,6 +648,8 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         }
 
         silenceAllNotes();
+        peaksRef.current.fill(0);
+        setChannelPeaks(Array(16).fill(0));
 
         const elapsed = (Date.now() - startTimeRef.current) / 1000;
         pausedTimeRef.current = elapsed;
@@ -593,7 +724,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
 
             const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
             const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
-            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? getGlobalMuteXmiTriggers();
 
             const converted = convertContainerToSmf(rawBuffer, {
                 xmiSequenceIndex: targetSeqIndex,
@@ -606,8 +737,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                     sequenceCount: converted.sequenceCount,
                     sequenceIndex: converted.sequenceIndex,
                     sequenceTitle: converted.sequenceTitle,
-                    hasXmiTriggers: converted.hasXmiTriggers,
-                    muteXmiTriggers: targetMuteTriggers
+                    hasXmiTriggers: converted.hasXmiTriggers
                 });
             } else {
                 setXmiState(null);
@@ -631,6 +761,14 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
             setLoadedMeta({ url: fileUrl, meta });
 
             resetMt32State(romSet);
+            for (let ch = 0; ch < 16; ch++) {
+                if (userVolRef.current[ch] !== 100) {
+                    mt32Synth.sendMidiShort(0xb0 | ch, 7, Math.max(0, Math.min(127, userVolRef.current[ch])));
+                }
+                if (userPanOffsetRef.current[ch] !== 0) {
+                    mt32Synth.sendMidiShort(0xb0 | ch, 10, Math.max(0, Math.min(127, 64 + userPanOffsetRef.current[ch])));
+                }
+            }
             parsedEventsRef.current = events;
             eventIndexRef.current = 0;
             durationSecondsRef.current = duration / 1000;
@@ -746,11 +884,24 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
         void startPlayback(0, keepPaused, { sequenceIndex: nextIdx });
     };
 
-    const handleToggleXmiTriggers = () => {
-        if (!activeXmi) return;
-        const keepPaused = playbackState.activeEngine === 'mt32' && playbackState.isPaused;
-        void startPlayback(0, keepPaused, { muteXmiTriggers: !activeXmi.muteXmiTriggers });
-    };
+    const handleToggleXmiTriggers = useCallback(() => {
+        const nextMute = !muteXmiTriggers;
+        setMuteXmiTriggers(nextMute);
+
+        if (playbackState.activeEngine === 'mt32' && (playbackState.isPlaying || playbackState.isPaused)) {
+            const currentPos = playbackState.isPaused
+                ? pausedTimeRef.current
+                : Math.max(0, (Date.now() - startTimeRef.current) / 1000);
+            void startPlayback(currentPos, playbackState.isPaused, { muteXmiTriggers: nextMute });
+        }
+    }, [
+        muteXmiTriggers,
+        setMuteXmiTriggers,
+        playbackState.activeEngine,
+        playbackState.isPlaying,
+        playbackState.isPaused,
+        startPlayback
+    ]);
 
     return (
         <div className="dos-player-card">
@@ -876,14 +1027,14 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                                 {activeXmi.hasXmiTriggers && (
                                     <button
                                         type="button"
-                                        className={`winamp-toggle-btn ${!activeXmi.muteXmiTriggers ? 'is-checked' : ''}`}
+                                        className={`winamp-toggle-btn ${!muteXmiTriggers ? 'is-checked' : ''}`}
                                         style={{ padding: '1px 8px', cursor: 'pointer' }}
                                         onClick={handleToggleXmiTriggers}
                                         title="Toggle Miles XMIDI CC 119 dynamic layer triggers"
                                     >
                                         <span className="winamp-toggle-led" aria-hidden="true" />
                                         <span className="winamp-toggle-text">
-                                            CC 119: {activeXmi.muteXmiTriggers ? 'MUTED' : 'ON'}
+                                            CC 119: {muteXmiTriggers ? 'MUTED' : 'ON'}
                                         </span>
                                     </button>
                                 )}
@@ -921,6 +1072,100 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                     />
                 )}
 
+                {isEngineReady && (
+                    <MidiChannelMixer
+                        engineTitle={romSet === 'cm32l' ? 'ROLAND CM-32L 16-CH MIXER' : 'ROLAND MT-32 16-CH MIXER'}
+                        disabled={!isEngineReady || isLoadingRom}
+                        mutes={mutes}
+                        solos={solos}
+                        volumes={channelVolumes}
+                        pans={channelPans}
+                        peaks={channelPeaks}
+                        programs={channelPrograms}
+                        activeChannels={activeChannels}
+                        onToggleMute={ch => {
+                            const nextMutes = mutesRef.current.map((v, i) => (i === ch ? !v : v));
+                            mutesRef.current = nextMutes;
+                            setMutes(nextMutes);
+                            if (nextMutes[ch]) {
+                                mt32Synth.sendMidiShort(0xb0 | ch, 123, 0);
+                                peaksRef.current[ch] = 0;
+                            }
+                        }}
+                        onToggleSolo={ch => {
+                            const nextSolos = solosRef.current.map((v, i) => (i === ch ? !v : v));
+                            solosRef.current = nextSolos;
+                            setSolos(nextSolos);
+                            const anySolo = nextSolos.some(Boolean);
+                            for (let c = 0; c < 16; c++) {
+                                const audible = anySolo
+                                    ? nextSolos[c] && !mutesRef.current[c]
+                                    : !mutesRef.current[c];
+                                if (!audible) {
+                                    mt32Synth.sendMidiShort(0xb0 | c, 123, 0);
+                                    peaksRef.current[c] = 0;
+                                }
+                            }
+                        }}
+                        onVolumeChange={(ch, vol) => {
+                            userVolRef.current[ch] = vol;
+                            setUserVolumes(prev => prev.map((v, i) => (i === ch ? vol : v)));
+                            const effectiveVol = Math.max(
+                                0,
+                                Math.min(127, Math.round((trackVolRef.current[ch] * vol) / 100))
+                            );
+                            mt32Synth.sendMidiShort(0xb0 | ch, 7, effectiveVol);
+                        }}
+                        onPanChange={(ch, pan) => {
+                            const offset = pan - trackPanRef.current[ch];
+                            userPanOffsetRef.current[ch] = offset;
+                            setChannelPans(prev => prev.map((v, i) => (i === ch ? pan : v)));
+                            setUserPanOffsets(prev => prev.map((v, i) => (i === ch ? offset : v)));
+                            mt32Synth.sendMidiShort(0xb0 | ch, 10, pan);
+                        }}
+                        onResetChannelPan={ch => {
+                            userPanOffsetRef.current[ch] = 0;
+                            const defaultPan = trackPanRef.current[ch];
+                            setChannelPans(prev => prev.map((v, i) => (i === ch ? defaultPan : v)));
+                            setUserPanOffsets(prev => prev.map((v, i) => (i === ch ? 0 : v)));
+                            mt32Synth.sendMidiShort(0xb0 | ch, 10, defaultPan);
+                        }}
+                        onAllOn={() => {
+                            const cleared = Array(16).fill(false);
+                            mutesRef.current = cleared;
+                            solosRef.current = [...cleared];
+                            setMutes(cleared);
+                            setSolos([...cleared]);
+                        }}
+                        onResetVolumes={() => {
+                            userVolRef.current = Array(16).fill(100);
+                            setUserVolumes(Array(16).fill(100));
+                            for (let ch = 0; ch < 16; ch++) {
+                                mt32Synth.sendMidiShort(0xb0 | ch, 7, trackVolRef.current[ch]);
+                            }
+                        }}
+                        onResetPans={() => {
+                            userPanOffsetRef.current = Array(16).fill(0);
+                            setChannelPans([...trackPanRef.current]);
+                            setUserPanOffsets(Array(16).fill(0));
+                            for (let ch = 0; ch < 16; ch++) {
+                                mt32Synth.sendMidiShort(0xb0 | ch, 10, trackPanRef.current[ch]);
+                            }
+                        }}
+                        onToggleDrums={() => {
+                            const nextMutes = mutesRef.current.map((v, i) => (i === 9 ? !v : v));
+                            mutesRef.current = nextMutes;
+                            setMutes(nextMutes);
+                            if (nextMutes[9]) {
+                                mt32Synth.sendMidiShort(0xb0 | 9, 123, 0);
+                                peaksRef.current[9] = 0;
+                            }
+                        }}
+                        isExpanded={isExpanded}
+                        onToggleExpand={toggleExpanded}
+                    />
+                )}
+
                 <DosProgressBar
                     currentTime={isThisActive ? playbackState.currentTime : 0}
                     duration={isThisActive ? playbackState.duration : 0}
@@ -952,7 +1197,7 @@ export const Mt32Player: React.FC<Mt32PlayerProps> = ({
                             onStop={stopPlayback}
                             onNext={notifyNextTrack}
                         />
-                        
+
                         <DosPlaybackModes />
                     </div>
 

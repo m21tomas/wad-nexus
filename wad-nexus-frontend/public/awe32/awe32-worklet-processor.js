@@ -37,6 +37,16 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
         this.loopSingleTrack = false;
         this.hasNotifiedEnded = false;
 
+        // 16-Channel Mixer state
+        this.channelMask = 0xffff;
+        this.userChannelVol = new Uint8Array(16).fill(100);
+        this.trackChannelVol = new Uint8Array(16).fill(100);
+        this.userPanOffset = new Int16Array(16).fill(0);
+        this.trackPan = new Uint8Array(16).fill(64);
+        this.channelPrograms = new Uint8Array(16).fill(0);
+        this.channelPeaks = new Float32Array(16).fill(0);
+        this.activeChannels = new Uint8Array(16).fill(0);
+
         // UI clock sync throttle (~20 Hz)
         this.framesSinceLastClockSync = 0;
 
@@ -328,6 +338,18 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                     this.loopSingleTrack = Boolean(msg.loopSingleTrack);
                     this.hasNotifiedEnded = false;
 
+                    this.activeChannels.fill(0);
+                    for (let i = 0; i < this.events.length; i++) {
+                        const raw = this.events[i].raw;
+                        if (raw && raw.length > 0 && raw[0] < 0xf0) {
+                            const type = raw[0] & 0xf0;
+                            const ch = raw[0] & 0x0f;
+                            if (type === 0x90 && (raw[2] ?? 0) > 0) {
+                                this.activeChannels[ch] = 1;
+                            }
+                        }
+                    }
+
                     if (this.isReady && this.module) {
                         if (this.hasLoadedOnce) {
                             this.hardResetSynth();
@@ -346,6 +368,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
 
                 case 'PAUSE': {
                     this.isPlaying = false;
+                    this.channelPeaks.fill(0);
                     if (this.isReady && this.module) {
                         this.module._awe32_panic();
                     }
@@ -359,6 +382,7 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                     this.renderedFrames = 0;
                     this.durationSeconds = 0;
                     this.hasNotifiedEnded = false;
+                    this.activeChannels.fill(0);
                     this.hardResetSynth();
                     break;
                 }
@@ -384,6 +408,70 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                         this.module._awe32_set_equalizer_levels(msg.eqBass, msg.eqTreble);
                     } else if (typeof msg.equalizer === 'boolean') {
                         this.module._awe32_set_equalizer(msg.equalizer ? 1 : 0);
+                    }
+                    break;
+                }
+
+                case 'SET_CHANNEL_MASK': {
+                    this.channelMask = (msg.mask ?? 0xffff) & 0xffff;
+                    if (this.isReady && this.module) {
+                        if (typeof this.module._awe32_set_channel_mask === 'function') {
+                            this.module._awe32_set_channel_mask(this.channelMask);
+                        }
+                        for (let ch = 0; ch < 16; ch++) {
+                            if ((this.channelMask & (1 << ch)) === 0) {
+                                this.module._awe32_control_change(ch, 123, 0);
+                                this.channelPeaks[ch] = 0;
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                case 'SET_CHANNEL_VOLUME': {
+                    const ch = (msg.channel ?? 0) & 0x0f;
+                    const vol = Math.max(0, Math.min(127, Math.round(msg.volume ?? 100)));
+                    this.userChannelVol[ch] = vol;
+                    if (this.isReady && this.module) {
+                        const effectiveVol = Math.max(
+                            0,
+                            Math.min(127, Math.round((this.trackChannelVol[ch] * vol) / 100))
+                        );
+                        this.module._awe32_control_change(ch, 7, effectiveVol);
+                    }
+                    break;
+                }
+
+                case 'SET_CHANNEL_PAN': {
+                    const ch = (msg.channel ?? 0) & 0x0f;
+                    if (msg.resetToTrack) {
+                        this.userPanOffset[ch] = 0;
+                    } else {
+                        const targetPan = Math.max(0, Math.min(127, Math.round(msg.pan ?? 64)));
+                        this.userPanOffset[ch] = targetPan - this.trackPan[ch];
+                    }
+                    if (this.isReady && this.module) {
+                        const effectivePan = Math.max(
+                            0,
+                            Math.min(127, this.trackPan[ch] + this.userPanOffset[ch])
+                        );
+                        this.module._awe32_control_change(ch, 10, effectivePan);
+                    }
+                    break;
+                }
+
+                case 'RESET_CHANNEL_MIXERS': {
+                    this.channelMask = 0xffff;
+                    this.userChannelVol.fill(100);
+                    this.userPanOffset.fill(0);
+                    if (this.isReady && this.module) {
+                        if (typeof this.module._awe32_set_channel_mask === 'function') {
+                            this.module._awe32_set_channel_mask(0xffff);
+                        }
+                        for (let ch = 0; ch < 16; ch++) {
+                            this.module._awe32_control_change(ch, 7, this.trackChannelVol[ch]);
+                            this.module._awe32_control_change(ch, 10, this.trackPan[ch]);
+                        }
                     }
                     break;
                 }
@@ -428,17 +516,29 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
 
     resetControllers() {
         if (!this.module) return;
+        this.trackChannelVol.fill(100);
+        this.trackPan.fill(64);
+        this.channelPrograms.fill(0);
+        this.channelPeaks.fill(0);
+
+        if (typeof this.module._awe32_set_channel_mask === 'function') {
+            this.module._awe32_set_channel_mask(this.channelMask);
+        }
+
         for (let ch = 0; ch < 16; ch++) {
-            this.module._awe32_control_change(ch, 121, 0);   // Reset All Controllers
-            this.module._awe32_control_change(ch, 64, 0);    // Sustain Off
-            this.module._awe32_control_change(ch, 0, 0);     // Bank Select MSB = 0
-            this.module._awe32_control_change(ch, 32, 0);    // Bank Select LSB = 0
-            this.module._awe32_program_change(ch, 0);        // Program 0
-            this.module._awe32_control_change(ch, 7, 100);   // Channel Volume = 100
-            this.module._awe32_control_change(ch, 10, 64);   // Pan = Center
-            this.module._awe32_control_change(ch, 11, 127);  // Expression = 127
-            this.module._awe32_control_change(ch, 91, 40);   // Reverb Send = 40
-            this.module._awe32_control_change(ch, 93, 0);    // Chorus Send = 0
+            const effectiveVol = Math.max(0, Math.min(127, this.userChannelVol[ch]));
+            const effectivePan = Math.max(0, Math.min(127, 64 + this.userPanOffset[ch]));
+
+            this.module._awe32_control_change(ch, 121, 0);          // Reset All Controllers
+            this.module._awe32_control_change(ch, 64, 0);           // Sustain Off
+            this.module._awe32_control_change(ch, 0, 0);            // Bank Select MSB = 0
+            this.module._awe32_control_change(ch, 32, 0);           // Bank Select LSB = 0
+            this.module._awe32_program_change(ch, 0);               // Program 0
+            this.module._awe32_control_change(ch, 7, effectiveVol); // Channel Volume
+            this.module._awe32_control_change(ch, 10, effectivePan);// Pan
+            this.module._awe32_control_change(ch, 11, 127);         // Expression = 127
+            this.module._awe32_control_change(ch, 91, 40);          // Reverb Send = 40
+            this.module._awe32_control_change(ch, 93, 0);           // Chorus Send = 0
 
             // RPN 0,0 -> Pitch Bend Sensitivity = +/- 2 semitones
             this.module._awe32_control_change(ch, 101, 0);
@@ -506,13 +606,38 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
                 if (d2 === 0) {
                     this.module._awe32_note_off(ch, d1);
                 } else {
-                    this.module._awe32_note_on(ch, d1, d2);
+                    this.activeChannels[ch] = 1;
+                    const isAudible = (this.channelMask & (1 << ch)) !== 0;
+                    const normVel = Math.max(0.15, Math.min(1, d2 / 127));
+                    if (normVel > this.channelPeaks[ch]) {
+                        this.channelPeaks[ch] = normVel;
+                    }
+                    if (isAudible) {
+                        this.module._awe32_note_on(ch, d1, d2);
+                    }
                 }
                 break;
             case 0xb0:
-                this.module._awe32_control_change(ch, d1, d2);
+                if (d1 === 7) {
+                    this.trackChannelVol[ch] = d2;
+                    const effectiveVol = Math.max(
+                        0,
+                        Math.min(127, Math.round((d2 * this.userChannelVol[ch]) / 100))
+                    );
+                    this.module._awe32_control_change(ch, 7, effectiveVol);
+                } else if (d1 === 10) {
+                    this.trackPan[ch] = d2;
+                    const effectivePan = Math.max(
+                        0,
+                        Math.min(127, d2 + this.userPanOffset[ch])
+                    );
+                    this.module._awe32_control_change(ch, 10, effectivePan);
+                } else {
+                    this.module._awe32_control_change(ch, d1, d2);
+                }
                 break;
             case 0xc0:
+                this.channelPrograms[ch] = d1 & 0x7f;
                 this.module._awe32_program_change(ch, d1);
                 break;
             case 0xd0:
@@ -606,10 +731,24 @@ class AWE32WorkletProcessor extends AudioWorkletProcessor {
         this.framesSinceLastClockSync += framesProcessed;
         if (this.framesSinceLastClockSync >= Math.round(this.emuSampleRate / 20)) {
             this.framesSinceLastClockSync = 0;
+            const effectivePans = new Array(16);
+            for (let ch = 0; ch < 16; ch++) {
+                effectivePans[ch] = Math.max(0, Math.min(127, this.trackPan[ch] + this.userPanOffset[ch]));
+            }
             this.port.postMessage({
                 type: 'CLOCK',
-                currentTimeSeconds: this.renderedFrames / this.emuSampleRate
+                currentTimeSeconds: this.renderedFrames / this.emuSampleRate,
+                peaks: Array.from(this.channelPeaks),
+                programs: Array.from(this.channelPrograms),
+                pans: effectivePans,
+                activeChannels: Array.from(this.activeChannels, v => v === 1)
             });
+            for (let ch = 0; ch < 16; ch++) {
+                this.channelPeaks[ch] *= 0.82;
+                if (this.channelPeaks[ch] < 0.01) {
+                    this.channelPeaks[ch] = 0;
+                }
+            }
         }
 
         if (

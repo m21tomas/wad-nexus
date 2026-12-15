@@ -12,6 +12,8 @@ import {
     type Awe32RamKb
 } from '../../services/storage/Awe32Storage';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
+import { usePersistentSynthMixer } from '../../hooks/usePersistentSynthMixer';
+import { useGlobalXmiSettings, getGlobalMuteXmiTriggers } from '../../hooks/useGlobalXmiSettings';
 import { detectMidiMode, type MidiPlaybackMode } from '../../services/midiDetector';
 import { Awe32RomDropzone } from './Awe32RomDropzone';
 import { Awe32ControlPanel } from './Awe32ControlPanel';
@@ -24,6 +26,7 @@ import { StereoMonoIndicator } from '../player/StereoMonoIndicator';
 import { RiffMetadataRows } from '../player/RiffMetadataRows';
 import type { CatalogTrack } from '../../data/musicCatalog';
 import { detectMidiContainerFormat, convertContainerToSmf } from '../../services/midiContainerConverter';
+import { MidiChannelMixer } from '../player/MidiChannelMixer';
 import '../opl3/ChiptunePlayer.css';
 import '../sc55/SC-55Player.css';
 
@@ -73,6 +76,20 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
         registerStereoTap
     } = useAudioPlayer();
 
+    const {
+        mixerState,
+        setMutes,
+        setSolos,
+        setUserVolumes,
+        setUserPanOffsets,
+        toggleExpanded
+    } = usePersistentSynthMixer('awe32');
+
+    const { mutes, solos, userVolumes: channelVolumes, userPanOffsets, isExpanded } = mixerState;
+    const [channelPans, setChannelPans] = useState<number[]>(() =>
+        Array.from({ length: 16 }, (_, ch) => Math.max(0, Math.min(127, 64 + mixerState.userPanOffsets[ch])))
+    );
+
     const [isEngineReady, setIsEngineReady] = useState<boolean>(false);
     const [isLoadingFiles, setIsLoadingFiles] = useState<boolean>(true);
     const [isExportingSf2, setIsExportingSf2] = useState<boolean>(false);
@@ -111,17 +128,56 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     const [loadedMeta, setLoadedMeta] = useState<{ url: string; meta: ExtractedTrackMetadata } | null>(null);
 
     const rawBufferCacheRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(null);
+    const { muteXmiTriggers, setMuteXmiTriggers } = useGlobalXmiSettings();
     const [xmiState, setXmiState] = useState<{
         url: string;
         sequenceCount: number;
         sequenceIndex: number;
         sequenceTitle: string;
         hasXmiTriggers: boolean;
-        muteXmiTriggers: boolean;
     } | null>(null);
 
     const isSingleTrackLoop = repeatMode && !playAllMode;
     const trackComposer = selectedTrack?.composer;
+
+    const [channelPeaks, setChannelPeaks] = useState<number[]>(() => Array(16).fill(0));
+    const [channelPrograms, setChannelPrograms] = useState<number[]>(() => Array(16).fill(0));
+    const [activeChannels, setActiveChannels] = useState<boolean[]>(() => Array(16).fill(false));
+
+    useEffect(() => {
+        if (!isEngineReady) return;
+        for (let ch = 0; ch < 16; ch++) {
+            awe32Synth.setChannelVolume(ch, channelVolumes[ch]);
+            if (userPanOffsets[ch] === 0) {
+                awe32Synth.resetChannelPan(ch);
+            } else {
+                awe32Synth.setChannelPan(ch, Math.max(0, Math.min(127, 64 + userPanOffsets[ch])));
+            }
+        }
+    }, [isEngineReady]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    useEffect(() => {
+        const anySolo = solos.some(Boolean);
+        let mask = 0;
+        for (let ch = 0; ch < 16; ch++) {
+            const audible = anySolo ? (solos[ch] && !mutes[ch]) : !mutes[ch];
+            if (audible) mask |= (1 << ch);
+        }
+        awe32Synth.setChannelMask(mask);
+    }, [mutes, solos]);
+
+    useEffect(() => {
+        awe32Synth.setOnMixerTelemetry((telemetry) => {
+            if (!isMountedRef.current) return;
+            setChannelPeaks(telemetry.peaks);
+            setChannelPrograms(telemetry.programs);
+            setChannelPans(telemetry.pans);
+            setActiveChannels(telemetry.activeChannels);
+        });
+        return () => {
+            awe32Synth.setOnMixerTelemetry(null);
+        };
+    }, []);
 
     useEffect(() => {
         awe32Synth.setLoopSingleTrack(isSingleTrackLoop);
@@ -178,6 +234,9 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
             isPaused: false,
             currentTime: 0
         }));
+
+        setChannelPeaks(Array(16).fill(0));
+
     }, [stopUiTimer, setPlaybackState]);
 
     const loadAwe32Resources = useCallback(async (forceReload = false) => {
@@ -265,7 +324,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
 
             const currentXmi = xmiState?.url === fileUrl ? xmiState : null;
             const targetSeqIndex = overrideXmi?.sequenceIndex ?? currentXmi?.sequenceIndex ?? 0;
-            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? currentXmi?.muteXmiTriggers ?? true;
+            const targetMuteTriggers = overrideXmi?.muteXmiTriggers ?? getGlobalMuteXmiTriggers();
 
             const containerFormat = detectMidiContainerFormat(arrayBuffer);
             const converted = convertContainerToSmf(arrayBuffer, {
@@ -279,8 +338,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                     sequenceCount: converted.sequenceCount,
                     sequenceIndex: converted.sequenceIndex,
                     sequenceTitle: converted.sequenceTitle,
-                    hasXmiTriggers: converted.hasXmiTriggers,
-                    muteXmiTriggers: targetMuteTriggers
+                    hasXmiTriggers: converted.hasXmiTriggers
                 });
             } else {
                 setXmiState(null);
@@ -291,11 +349,7 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                 containerFormat === 'HMI' ||
                 containerFormat === 'MUS' ||
                 containerFormat === 'MIDS' ||
-                (containerFormat === 'XMI' &&
-                    (converted.sequenceCount > 1 ||
-                        converted.hasXmiTriggers ||
-                        targetSeqIndex > 0 ||
-                        !targetMuteTriggers));
+                containerFormat === 'XMI';
 
             const playableBuffer = needsSmfConversion
                 ? converted.smfBuffer
@@ -709,10 +763,21 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
     }, [playbackState.activeEngine, playbackState.isPaused, startPlayback]);
 
     const handleToggleXmiTriggers = useCallback(() => {
-        const currentMute = activeXmi?.muteXmiTriggers ?? true;
-        const keepPaused = playbackState.activeEngine === 'awe32' && playbackState.isPaused;
-        void startPlayback(0, keepPaused, { muteXmiTriggers: !currentMute });
-    }, [activeXmi, playbackState.activeEngine, playbackState.isPaused, startPlayback]);
+        const nextMute = !muteXmiTriggers;
+        setMuteXmiTriggers(nextMute);
+
+        if (playbackState.activeEngine === 'awe32' && (playbackState.isPlaying || playbackState.isPaused)) {
+            const currentPos = awe32Synth.getCurrentTimeSeconds();
+            void startPlayback(currentPos, playbackState.isPaused, { muteXmiTriggers: nextMute });
+        }
+    }, [
+        muteXmiTriggers,
+        setMuteXmiTriggers,
+        playbackState.activeEngine,
+        playbackState.isPlaying,
+        playbackState.isPaused,
+        startPlayback
+    ]);
 
     return (
         <div className="dos-player-card">
@@ -835,9 +900,65 @@ export const Awe32Player: React.FC<Awe32PlayerProps> = ({
                         xmiSequenceIndex={activeXmi?.sequenceIndex ?? 0}
                         xmiSequenceTitle={activeXmi?.sequenceTitle ?? ''}
                         hasXmiTriggers={activeXmi?.hasXmiTriggers ?? false}
-                        muteXmiTriggers={activeXmi?.muteXmiTriggers ?? true}
+                        muteXmiTriggers={muteXmiTriggers}
                         onXmiSequenceChange={handleXmiSequenceChange}
                         onToggleXmiTriggers={handleToggleXmiTriggers}
+                    />
+                )}
+
+                {isEngineReady && (
+                    <MidiChannelMixer
+                        engineTitle="EMU8000 16-CH MIXER"
+                        disabled={!isEngineReady || isLoadingFiles}
+                        mutes={mutes}
+                        solos={solos}
+                        volumes={channelVolumes}
+                        pans={channelPans}
+                        peaks={channelPeaks}
+                        programs={channelPrograms}
+                        activeChannels={activeChannels}
+                        isExpanded={isExpanded}
+                        onToggleExpand={toggleExpanded}
+                        onToggleMute={ch =>
+                            setMutes(prev => prev.map((v, i) => (i === ch ? !v : v)))
+                        }
+                        onToggleSolo={ch =>
+                            setSolos(prev => prev.map((v, i) => (i === ch ? !v : v)))
+                        }
+                        onVolumeChange={(ch, vol) => {
+                            setUserVolumes(prev => prev.map((v, i) => (i === ch ? vol : v)));
+                            awe32Synth.setChannelVolume(ch, vol);
+                        }}
+                        onPanChange={(ch, pan) => {
+                            setChannelPans(prev => prev.map((v, i) => (i === ch ? pan : v)));
+                            setUserPanOffsets(prev => prev.map((v, i) => (i === ch ? pan - 64 : v)));
+                            awe32Synth.setChannelPan(ch, pan);
+                        }}
+                        onResetChannelPan={ch => {
+                            setUserPanOffsets(prev => prev.map((v, i) => (i === ch ? 0 : v)));
+                            setChannelPans(prev => prev.map((v, i) => (i === ch ? 64 : v)));
+                            awe32Synth.resetChannelPan(ch);
+                        }}
+                        onAllOn={() => {
+                            setMutes(Array(16).fill(false));
+                            setSolos(Array(16).fill(false));
+                        }}
+                        onResetVolumes={() => {
+                            setUserVolumes(Array(16).fill(100));
+                            for (let ch = 0; ch < 16; ch++) {
+                                awe32Synth.setChannelVolume(ch, 100);
+                            }
+                        }}
+                        onResetPans={() => {
+                            setUserPanOffsets(Array(16).fill(0));
+                            setChannelPans(Array(16).fill(64));
+                            for (let ch = 0; ch < 16; ch++) {
+                                awe32Synth.resetChannelPan(ch);
+                            }
+                        }}
+                        onToggleDrums={() =>
+                            setMutes(prev => prev.map((v, i) => (i === 9 ? !v : v)))
+                        }
                     />
                 )}
 
