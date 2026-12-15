@@ -308,14 +308,13 @@ export const MidiChannelMixer: React.FC<MidiChannelMixerProps> = ({
                                 </div>
 
                                 <div className="midi-ch-fader-well">
-                                    <div className="midi-vu-track" aria-hidden="true">
-                                        <div
-                                            className="midi-vu-fill"
-                                            style={{ height: `${Math.round(peak * 100)}%` }}
-                                        />
-                                    </div>
-
                                     <div className="midi-fader-slot">
+                                        <div className="midi-vu-track" aria-hidden="true">
+                                            <div
+                                                className="midi-vu-fill"
+                                                style={{ height: `${Math.round(peak * 100)}%` }}
+                                            />
+                                        </div>
                                         <div className="midi-fader-unity-mark" aria-hidden="true" />
                                         <input
                                             type="range"

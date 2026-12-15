@@ -350,22 +350,27 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 3px;
     height: 84px;
     width: 100%;
     padding: 3px 0;
 }
 
 .midi-vu-track {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    transform: translateX(-50%);
     box-sizing: border-box;
-    width: 4px;
+    width: 5px;
     height: 76px;
     background: #070a0e;
-    border: 1px solid #1e293b;
-    border-radius: 1px;
+    border: 1px solid #293548;
+    border-radius: 2px;
     display: flex;
     flex-direction: column-reverse;
     overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
 }
 
 .midi-vu-fill {
@@ -401,16 +406,19 @@
 .midi-fader-unity-mark {
     position: absolute;
     top: 21%;
-    left: 1px;
-    right: 1px;
+    left: 2px;
+    right: 2px;
     height: 1px;
     background: rgba(148, 163, 184, 0.35);
     pointer-events: none;
+    z-index: 2;
 }
 
 .midi-ch-slider {
     -webkit-appearance: none;
     appearance: none;
+    position: relative;
+    z-index: 3;
     width: 76px;
     height: 16px;
     background: transparent;
@@ -424,10 +432,9 @@
 }
 
 .midi-ch-slider::-webkit-slider-runnable-track {
-    height: 4px;
-    background: #070a0e;
-    border: 1px solid #293548;
-    border-radius: 2px;
+    height: 5px;
+    background: transparent;
+    border: none;
 }
 
 .midi-ch-slider::-webkit-slider-thumb {
@@ -435,7 +442,7 @@
     appearance: none;
     width: 10px;
     height: 14px;
-    margin-top: -6px;
+    margin-top: -4.5px;
     border-radius: 2px;
     background: linear-gradient(180deg, #e2e8f0 0%, #94a3b8 50%, #64748b 100%);
     border: 1px solid #0f172a;
@@ -447,10 +454,9 @@
 }
 
 .midi-ch-slider::-moz-range-track {
-    height: 4px;
-    background: #070a0e;
-    border: 1px solid #293548;
-    border-radius: 2px;
+    height: 5px;
+    background: transparent;
+    border: none;
 }
 
 .midi-ch-slider::-moz-range-thumb {
