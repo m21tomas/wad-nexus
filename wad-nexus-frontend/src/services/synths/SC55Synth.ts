@@ -8,6 +8,13 @@ import {
   type ConvertContainerOptions,
   type ConvertedMidiResult
 } from '../midiContainerConverter';
+import {
+  getGlobalSc55PanelState,
+  setGlobalKeepPanelState,
+  syncGlobalSc55PanelOverrides,
+  clearGlobalSc55PanelOverrides,
+  type SC55PanelOverrides
+} from '../../hooks/useGlobalSc55PanelState';
 
 export type SC55RomSetType = 'mkI' | 'mkII';
 
@@ -80,10 +87,11 @@ export const SC55_BUTTON = {
 export type SC55ButtonId = (typeof SC55_BUTTON)[keyof typeof SC55_BUTTON];
 
 interface WorkletOutboundMessage {
-  type: 'READY' | 'CLOCK' | 'LCD_FRAME' | 'ENDED' | 'ERROR';
+  type: 'READY' | 'CLOCK' | 'LCD_FRAME' | 'ENDED' | 'ERROR' | 'PANEL_STATE_SYNC';
   currentTimeSeconds?: number;
   buffer?: ArrayBuffer;
   message?: string;
+  overrides?: SC55PanelOverrides;
 }
 
 /**
@@ -445,8 +453,38 @@ export class SC55Synth {
     this.workletNode?.port.postMessage({ type: 'RELEASE_BUTTON', buttonId });
   }
 
-  public stepIdleIfStopped(_stereoFrames?: number): void {
-    void _stereoFrames;
+  public stepIdleIfStopped(stereoFrames = 1536): void {
+    if (!this.isInitialized || !this.isLoaded) return;
+    this.workletNode?.port.postMessage({ type: 'STEP_IDLE', frames: stereoFrames });
+  }
+
+  public syncPanelStateToWorklet(): void {
+    if (!this.workletNode || !this.isWorkletReady) return;
+    const saved = getGlobalSc55PanelState();
+    this.workletNode.port.postMessage({
+      type: 'SET_PANEL_STATE',
+      keepPanelState: saved.keepPanelState,
+      overrides: saved.overrides
+    });
+  }
+
+  public setKeepPanelState(enabled: boolean): void {
+    const updated = setGlobalKeepPanelState(enabled);
+    this.workletNode?.port.postMessage({
+      type: 'SET_PANEL_STATE',
+      keepPanelState: updated.keepPanelState,
+      overrides: updated.overrides
+    });
+  }
+
+  public resetSavedPanelState(): void {
+    const updated = clearGlobalSc55PanelOverrides();
+    this.workletNode?.port.postMessage({
+      type: 'SET_PANEL_STATE',
+      keepPanelState: updated.keepPanelState,
+      overrides: updated.overrides,
+      reset: true
+    });
   }
 
   public getCurrentTimeSeconds(): number {
@@ -608,7 +646,7 @@ export class SC55Synth {
     cachedBuffers: Record<string, ArrayBuffer>
   ): Promise<void> {
     const emuSampleRate = this.getNativeSampleRate(romSet);
-    
+
     if (!this.audioCtx || !this.workletNode) {
       this.teardownAudioPipeline();
 
@@ -694,11 +732,14 @@ export class SC55Synth {
 
         if (msg.type === 'READY') {
           this.isWorkletReady = true;
+          this.syncPanelStateToWorklet();
           node.port.postMessage({
             type: 'SET_VISIBLE',
             visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible'
           });
           resolve();
+        } else if (msg.type === 'PANEL_STATE_SYNC' && msg.overrides) {
+          syncGlobalSc55PanelOverrides(msg.overrides);
         } else if (msg.type === 'CLOCK' && typeof msg.currentTimeSeconds === 'number') {
           this.currentTimeSeconds = msg.currentTimeSeconds;
         } else if (msg.type === 'LCD_FRAME' && msg.buffer) {
@@ -849,14 +890,15 @@ export class SC55Synth {
     };
   }
 
-  public seek(targetSeconds: number): void {
+  public seek(targetSeconds: number, forceReset = false): void {
     if (!this.isInitialized || !this.isLoaded || this.events.length === 0) return;
 
     const clampedTarget = Math.max(0, Math.min(this.durationSeconds, targetSeconds));
     this.currentTimeSeconds = clampedTarget;
     this.workletNode?.port.postMessage({
       type: 'SEEK',
-      targetSeconds: clampedTarget
+      targetSeconds: clampedTarget,
+      forceReset
     });
   }
 

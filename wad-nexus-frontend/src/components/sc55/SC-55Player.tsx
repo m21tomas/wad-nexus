@@ -109,7 +109,6 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         stopUiTimer();
         sc55Synth.stopAudio();
         sc55Synth.clearSequence();
-        sc55Synth.systemReset(1);
         lastDisplayedSecondRef.current = -1;
 
         setPlaybackState(prev => ({
@@ -248,10 +247,10 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
         sc55Synth.setVolume(playbackState.volume);
     }, [playbackState.volume]);
 
-    const handleSeek = useCallback((targetSeconds: number) => {
+    const handleSeek = useCallback((targetSeconds: number, forceReset = false) => {
         if (!isEngineReady) return;
 
-        sc55Synth.seek(targetSeconds);
+        sc55Synth.seek(targetSeconds, forceReset);
         const sec = Math.floor(targetSeconds);
         lastDisplayedSecondRef.current = sec;
 
@@ -422,6 +421,15 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
     }, [fileUrl, forcedPlay, isEngineReady, isLoadingRom, startPlayback, setForcedPlay]);
 
     const isThisActive = playbackState.activeEngine === 'sc55';
+
+    const handleResetPanel = useCallback(() => {
+        sc55Synth.resetSavedPanelState();
+        if (isThisActive && (playbackState.isPlaying || playbackState.isPaused)) {
+            handleSeek(sc55Synth.getCurrentTimeSeconds(), true);
+        } else {
+            sc55Synth.systemReset(1);
+        }
+    }, [isThisActive, playbackState.isPlaying, playbackState.isPaused, handleSeek]);
 
     const displayTitle = isThisActive
         ? playbackState.metaInfo.title
@@ -602,6 +610,7 @@ export const SC55Player: React.FC<SC55PlayerProps> = ({
                         currentTime={isThisActive ? playbackState.currentTime : 0}
                         volume={playbackState.volume}
                         onVolumeChange={updateVolume}
+                        onResetPanel={handleResetPanel}
                         xmiSequenceCount={activeXmi?.sequenceCount ?? 1}
                         xmiSequenceIndex={activeXmi?.sequenceIndex ?? 0}
                         xmiSequenceTitle={activeXmi?.sequenceTitle ?? ''}

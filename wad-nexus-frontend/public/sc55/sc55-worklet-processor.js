@@ -3,6 +3,64 @@ import createSC55Module from '/sc55/sc55_engine.js';
 
 const MIDI_SCRATCH_BUFFER_SIZE = 512;
 
+const BTN = {
+    POWER: 0,
+    INST_L: 3,
+    INST_R: 4,
+    MUTE: 5,
+    ALL: 6,
+    MIDI_CH_L: 8,
+    MIDI_CH_R: 9,
+    CHORUS_L: 10,
+    CHORUS_R: 11,
+    PAN_L: 12,
+    PAN_R: 13,
+    PART_R: 14,
+    KEY_SHIFT_L: 16,
+    KEY_SHIFT_R: 17,
+    REVERB_L: 18,
+    REVERB_R: 19,
+    LEVEL_L: 20,
+    LEVEL_R: 21,
+    PART_L: 22
+};
+
+function createEmptyOverrides() {
+    return {
+        inst: new Array(16).fill(false),
+        level: new Array(16).fill(false),
+        pan: new Array(16).fill(false),
+        reverb: new Array(16).fill(false),
+        chorus: new Array(16).fill(false),
+        levelAll: false,
+        panAll: false,
+        reverbAll: false,
+        chorusAll: false,
+        hasManualChanges: false
+    };
+}
+
+function isGmOrGsResetSysEx(data) {
+    if (!data || data.length < 6 || data[0] !== 0xf0) return false;
+    // Universal Non-RealTime GM System On: F0 7E 7F 09 01 F7
+    if (data[1] === 0x7e && data[3] === 0x09 && data[4] === 0x01) {
+        return true;
+    }
+    // Roland GS Reset: F0 41 <dev> 42 12 40 00 7F 00 41 F7
+    if (
+        data.length >= 10 &&
+        data[1] === 0x41 &&
+        data[3] === 0x42 &&
+        data[4] === 0x12 &&
+        data[5] === 0x40 &&
+        data[6] === 0x00 &&
+        data[7] === 0x7f
+    ) {
+        return true;
+    }
+    return false;
+}
+
 class SC55WorkletProcessor extends AudioWorkletProcessor {
     constructor() {
         super();
@@ -16,6 +74,7 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
         this.wasmAudioPtr = 0;
         this.wasmAudioMaxFrames = 0;
         this.wasmMidiPtr = 0;
+        this.wasmLcdDataPtr = 0;
 
         // Continuous resampler state (used only when hardware sampleRate != emuSampleRate)
         this.resamplePhase = 0;
@@ -32,12 +91,194 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
         this.loopSingleTrack = false;
         this.hasNotifiedEnded = false;
 
+        // Front-panel protection state (hardware state lives directly inside Nuked-SC55 MCU RAM)
+        this.keepPanelState = false;
+        this.panelOverrides = createEmptyOverrides();
+        this.activeButtonHold = null;
+        this.trackedPart = 0;
+        this.trackedAllMode = false;
+        this.partCursorUncertain = false;
+
         // LCD throttle counter (~20 Hz updates only when page is visible)
         this.framesSinceLastLcdSync = 0;
 
         this.port.onmessage = (event) => {
             void this.handleMessage(event.data);
         };
+    }
+
+    resetPanelCursorTracking() {
+        this.trackedPart = 0;
+        this.trackedAllMode = false;
+        this.partCursorUncertain = false;
+    }
+
+    readLcdChannelInfo() {
+        if (
+            !this.isReady ||
+            !this.module ||
+            !this.wasmLcdDataPtr ||
+            typeof this.module._sc55_get_lcd_data !== 'function'
+        ) {
+            return null;
+        }
+
+        const len = this.module._sc55_get_lcd_data(this.wasmLcdDataPtr, 80);
+        if (len < 58) return null;
+
+        const data = this.module.HEAPU8.subarray(this.wasmLcdDataPtr, this.wasmLcdDataPtr + len);
+        const readSlice = (start, count) => {
+            let s = '';
+            for (let i = 0; i < count; i++) {
+                const code = data[start + i];
+                s += code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : ' ';
+            }
+            return s.trim();
+        };
+
+        const partText = readSlice(0, 3);
+        const midiChText = readSlice(55, 3);
+
+        const partUpper = partText.toUpperCase();
+        const isAll = partUpper === 'ALL' || partUpper === 'AL';
+
+        const parseChannel = (txt) => {
+            if (!/^\d{1,2}$/.test(txt)) return -1;
+            const n = parseInt(txt, 10);
+            return n >= 1 && n <= 16 ? n - 1 : -1;
+        };
+
+        const part = parseChannel(partText);
+        const midiCh = parseChannel(midiChText);
+        const isMidiOff = midiChText.toUpperCase() === 'OFF';
+
+        // Prefer real MIDI CH (in case PART is remapped); fall back to PART if MIDI CH is non-numeric
+        return {
+            partText,
+            midiChText,
+            part,
+            midiCh,
+            targetCh: isMidiOff ? -1 : (midiCh >= 0 ? midiCh : part),
+            isAll
+        };
+    }
+
+    silenceAllChannels() {
+        if (!this.isReady || !this.module) return;
+        for (let ch = 0; ch < 16; ch++) {
+            this.sendMidiBytes(new Uint8Array([0xb0 | ch, 64, 0]));  // Hold1 / Sustain Off
+            this.sendMidiBytes(new Uint8Array([0xb0 | ch, 66, 0]));  // Sostenuto Off
+            this.sendMidiBytes(new Uint8Array([0xb0 | ch, 67, 0]));  // Soft Pedal Off
+            this.sendMidiBytes(new Uint8Array([0xb0 | ch, 123, 0])); // All Notes Off
+            this.sendMidiBytes(new Uint8Array([0xb0 | ch, 120, 0])); // All Sound Off
+            this.sendMidiBytes(new Uint8Array([0xb0 | ch, 121, 0])); // Reset All Controllers
+            this.sendMidiBytes(new Uint8Array([0xe0 | ch, 0x00, 0x40])); // Pitch Bend Center
+        }
+        // Drain 31,250 baud serial MIDI UART (~336 bytes = ~3,500 frames @ 32 kHz)
+        this.stepIdleFrames(4096);
+    }
+
+    recordButtonEffect(buttonId, holdFrames) {
+        const isHeldRepeat = holdFrames > Math.round(this.emuSampleRate * 0.25);
+
+        if (buttonId === BTN.ALL) {
+            this.trackedAllMode = !this.trackedAllMode;
+            this.panelOverrides.hasManualChanges = true;
+            return;
+        }
+
+        if (buttonId === BTN.PART_L || buttonId === BTN.PART_R) {
+            const lcdInfo = this.readLcdChannelInfo();
+            if (lcdInfo) {
+                this.trackedAllMode = lcdInfo.isAll;
+                if (lcdInfo.part >= 0) {
+                    this.trackedPart = lcdInfo.part;
+                    this.partCursorUncertain = false;
+                }
+            } else if (this.trackedAllMode) {
+                this.trackedAllMode = false;
+            } else if (isHeldRepeat) {
+                this.partCursorUncertain = true;
+            } else {
+                this.trackedPart =
+                    buttonId === BTN.PART_L
+                        ? (this.trackedPart + 15) % 16
+                        : (this.trackedPart + 1) % 16;
+            }
+            this.panelOverrides.hasManualChanges = true;
+            return;
+        }
+
+        const lcdInfo = this.readLcdChannelInfo();
+        let ch = this.trackedPart;
+        let affectAll = this.trackedAllMode || isHeldRepeat || this.partCursorUncertain;
+
+        if (lcdInfo) {
+            if (lcdInfo.part >= 0) {
+                this.trackedPart = lcdInfo.part;
+                this.partCursorUncertain = false;
+            }
+            if (lcdInfo.isAll) {
+                this.trackedAllMode = true;
+                affectAll = true;
+            } else if (lcdInfo.targetCh >= 0) {
+                ch = lcdInfo.targetCh;
+                // Keep manual ALL toggle active if LCD still displays a numeric PART
+                affectAll = this.trackedAllMode;
+            } else if (lcdInfo.midiChText.toUpperCase() === 'OFF') {
+                this.panelOverrides.hasManualChanges = true;
+                return;
+            }
+        }
+
+        if (buttonId === BTN.INST_L || buttonId === BTN.INST_R) {
+            if (affectAll) this.panelOverrides.inst.fill(true);
+            else this.panelOverrides.inst[ch] = true;
+        } else if (buttonId === BTN.LEVEL_L || buttonId === BTN.LEVEL_R) {
+            if (affectAll) this.panelOverrides.levelAll = true;
+            else this.panelOverrides.level[ch] = true;
+        } else if (buttonId === BTN.PAN_L || buttonId === BTN.PAN_R) {
+            if (affectAll) this.panelOverrides.panAll = true;
+            else this.panelOverrides.pan[ch] = true;
+        } else if (buttonId === BTN.REVERB_L || buttonId === BTN.REVERB_R) {
+            if (affectAll) this.panelOverrides.reverbAll = true;
+            else this.panelOverrides.reverb[ch] = true;
+        } else if (buttonId === BTN.CHORUS_L || buttonId === BTN.CHORUS_R) {
+            if (affectAll) this.panelOverrides.chorusAll = true;
+            else this.panelOverrides.chorus[ch] = true;
+        }
+
+        if (buttonId !== BTN.POWER) {
+            this.panelOverrides.hasManualChanges = true;
+        }
+    }
+
+    shouldFilterTrackMidiEvent(raw) {
+        if (!this.keepPanelState || !raw || raw.length === 0) return false;
+        const status = raw[0];
+
+        if (status === 0xf0) {
+            return isGmOrGsResetSysEx(raw);
+        }
+        if (status > 0xf0 || raw.length < 2) return false;
+
+        const msgType = status & 0xf0;
+        const ch = status & 0x0f;
+
+        if (msgType === 0xc0) {
+            return Boolean(this.panelOverrides.inst[ch]);
+        }
+
+        if (msgType === 0xb0 && raw.length >= 3) {
+            const cc = raw[1];
+            if ((cc === 0 || cc === 32) && this.panelOverrides.inst[ch]) return true;
+            if (cc === 7 && (this.panelOverrides.levelAll || this.panelOverrides.level[ch])) return true;
+            if (cc === 10 && (this.panelOverrides.panAll || this.panelOverrides.pan[ch])) return true;
+            if (cc === 91 && (this.panelOverrides.reverbAll || this.panelOverrides.reverb[ch])) return true;
+            if (cc === 93 && (this.panelOverrides.chorusAll || this.panelOverrides.chorus[ch])) return true;
+        }
+
+        return false;
     }
 
     async handleMessage(msg) {
@@ -70,6 +311,7 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
 
                     if (!this.wasmMidiPtr) {
                         this.wasmMidiPtr = this.module._malloc(MIDI_SCRATCH_BUFFER_SIZE);
+                        this.wasmLcdDataPtr = this.module._malloc(80);
                     }
 
                     for (const item of romBuffers) {
@@ -92,10 +334,37 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                     }
 
                     this.isReady = true;
-                    // Run 1 second of cold-boot MCU cycles so the LCD displays its full startup screen immediately
+                    this.resetPanelCursorTracking();
                     this.stepIdleFrames(this.emuSampleRate);
                     this.sendLcdSnapshot(true);
                     this.port.postMessage({ type: 'READY' });
+                    break;
+                }
+
+                case 'SET_PANEL_STATE': {
+                    const nextKeep = Boolean(msg.keepPanelState);
+                    this.keepPanelState = nextKeep;
+
+                    if (!nextKeep || msg.reset) {
+                        this.panelOverrides = createEmptyOverrides();
+                        this.activeButtonHold = null;
+                        // if (msg.reset) {
+                        //     this.resetPanelCursorTracking();
+                        // }
+                        break;
+                    }
+
+                    if (msg.overrides && msg.overrides.hasManualChanges) {
+                        this.panelOverrides = {
+                            ...createEmptyOverrides(),
+                            ...msg.overrides
+                        };
+                    } else if (this.panelOverrides.hasManualChanges) {
+                        this.port.postMessage({
+                            type: 'PANEL_STATE_SYNC',
+                            overrides: this.panelOverrides
+                        });
+                    }
                     break;
                 }
 
@@ -116,8 +385,14 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                     this.hasNotifiedEnded = false;
 
                     if (this.isReady && this.module) {
-                        this.module._sc55_system_reset(1);
-                        this.sendLcdSnapshot();
+                        if (this.keepPanelState) {
+                            this.silenceAllChannels();
+                        } else {
+                            this.panelOverrides = createEmptyOverrides();
+                            // this.resetPanelCursorTracking();
+                            this.module._sc55_system_reset(1);
+                        }
+                        this.sendLcdSnapshot(true);
                     }
                     break;
                 }
@@ -129,7 +404,7 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
 
                 case 'PAUSE': {
                     this.isPlaying = false;
-                    this.sendLcdSnapshot();
+                    this.sendLcdSnapshot(true);
                     break;
                 }
 
@@ -140,6 +415,17 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                     this.renderedFrames = 0;
                     this.durationSeconds = 0;
                     this.hasNotifiedEnded = false;
+
+                    if (this.isReady && this.module) {
+                        if (this.keepPanelState) {
+                            this.silenceAllChannels();
+                        } else {
+                            this.panelOverrides = createEmptyOverrides();
+                            // this.resetPanelCursorTracking();
+                            this.module._sc55_system_reset(1);
+                        }
+                        this.sendLcdSnapshot(true);
+                    }
                     break;
                 }
 
@@ -151,7 +437,14 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                 case 'SEEK': {
                     if (!this.isReady || !this.module || this.events.length === 0) break;
                     const targetSeconds = Math.max(0, Math.min(this.durationSeconds, msg.targetSeconds || 0));
-                    this.module._sc55_system_reset(1);
+
+                    if (this.keepPanelState && !msg.forceReset) {
+                        this.silenceAllChannels();
+                    } else {
+                        this.panelOverrides = createEmptyOverrides();
+                        // this.resetPanelCursorTracking();
+                        this.module._sc55_system_reset(1);
+                    }
 
                     const lastProgram = new Map();
                     const lastCC = new Map();
@@ -160,15 +453,17 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                     let newIdx = 0;
                     while (newIdx < this.events.length && this.events[newIdx].time <= targetSeconds) {
                         const ev = this.events[newIdx];
-                        const status = ev.raw[0];
-                        if (status === 0xf0) {
-                            this.sendMidiBytes(ev.raw);
-                        } else {
-                            const type = status & 0xf0;
-                            const ch = status & 0x0f;
-                            if (type === 0xc0) lastProgram.set(ch, ev.raw);
-                            else if (type === 0xb0) lastCC.set(`${ch}_${ev.raw[1]}`, ev.raw);
-                            else if (type === 0xe0) lastPitch.set(ch, ev.raw);
+                        if (!this.shouldFilterTrackMidiEvent(ev.raw)) {
+                            const status = ev.raw[0];
+                            if (status === 0xf0) {
+                                this.sendMidiBytes(ev.raw);
+                            } else {
+                                const type = status & 0xf0;
+                                const ch = status & 0x0f;
+                                if (type === 0xc0) lastProgram.set(ch, ev.raw);
+                                else if (type === 0xb0) lastCC.set(`${ch}_${ev.raw[1]}`, ev.raw);
+                                else if (type === 0xe0) lastPitch.set(ch, ev.raw);
+                            }
                         }
                         newIdx++;
                     }
@@ -180,7 +475,7 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                     this.eventIndex = newIdx;
                     this.renderedFrames = Math.round(targetSeconds * this.emuSampleRate);
                     this.hasNotifiedEnded = false;
-                    this.sendLcdSnapshot();
+                    this.sendLcdSnapshot(true);
                     break;
                 }
 
@@ -193,7 +488,18 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
 
                 case 'SYSTEM_RESET': {
                     if (this.isReady && this.module) {
+                        this.panelOverrides = createEmptyOverrides();
+                        // this.resetPanelCursorTracking();
                         this.module._sc55_system_reset(msg.resetType ?? 1);
+                        this.sendLcdSnapshot(true);
+                    }
+                    break;
+                }
+
+                case 'STEP_IDLE': {
+                    if (this.isReady && this.module && !this.isPlaying) {
+                        const frames = Math.max(256, Math.min(8192, msg.frames || 1536));
+                        this.stepIdleFrames(frames);
                         this.sendLcdSnapshot();
                     }
                     break;
@@ -202,9 +508,12 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                 case 'PRESS_BUTTON': {
                     if (this.isReady && this.module) {
                         this.module._sc55_press_button(msg.buttonId);
+                        if (msg.buttonId !== BTN.POWER) {
+                            this.activeButtonHold = { buttonId: msg.buttonId, frames: 0 };
+                        }
                         if (!this.isPlaying) {
                             this.stepIdleFrames(1536);
-                            this.sendLcdSnapshot();
+                            this.sendLcdSnapshot(true);
                         }
                     }
                     break;
@@ -215,7 +524,21 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                         this.module._sc55_release_button(msg.buttonId);
                         if (!this.isPlaying) {
                             this.stepIdleFrames(1024);
-                            this.sendLcdSnapshot();
+                            this.sendLcdSnapshot(true);
+                        }
+                        if (
+                            this.activeButtonHold &&
+                            this.activeButtonHold.buttonId === msg.buttonId
+                        ) {
+                            const holdFrames = Math.max(1536, this.activeButtonHold.frames);
+                            this.activeButtonHold = null;
+                            this.recordButtonEffect(msg.buttonId, holdFrames);
+                            if (this.keepPanelState) {
+                                this.port.postMessage({
+                                    type: 'PANEL_STATE_SYNC',
+                                    overrides: this.panelOverrides
+                                });
+                            }
                         }
                     }
                     break;
@@ -256,6 +579,9 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
         this.ensureAudioBuffer(stereoFrames);
         if (this.wasmAudioPtr) {
             this.module._sc55_render_samples(this.wasmAudioPtr, stereoFrames);
+            if (this.activeButtonHold) {
+                this.activeButtonHold.frames += stereoFrames;
+            }
         }
     }
 
@@ -302,7 +628,10 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                 this.eventIndex < this.events.length &&
                 this.events[this.eventIndex].time <= currentTimeSec
             ) {
-                this.sendMidiBytes(this.events[this.eventIndex].raw);
+                const raw = this.events[this.eventIndex].raw;
+                if (!this.shouldFilterTrackMidiEvent(raw)) {
+                    this.sendMidiBytes(raw);
+                }
                 this.eventIndex++;
             }
 
@@ -341,6 +670,9 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
             const rendered = this.module._sc55_render_samples(this.wasmAudioPtr + byteOffset, framesToRender);
             if (rendered <= 0) break;
             framesProcessed += rendered;
+            if (this.activeButtonHold) {
+                this.activeButtonHold.frames += rendered;
+            }
         }
 
         this.renderedFrames += framesProcessed;
@@ -365,7 +697,6 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
         let framesProcessed = 0;
 
         if (outRate === this.emuSampleRate) {
-            // Bit-exact 1:1 native DAC rate path (zero resampling artifacts, browser uses native sinc filter)
             framesProcessed = this.renderNativeChunk(frameCount);
             if (framesProcessed <= 0) {
                 outputL.fill(0);
@@ -383,7 +714,6 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                 if (output[1]) outputR[i] = 0;
             }
         } else {
-            // Continuous-phase fractional resampler + gentle anti-aliasing low-pass filter
             const ratio = this.emuSampleRate / outRate;
             const totalPhase = this.resamplePhase + frameCount * ratio;
             const nativeFramesNeeded = Math.floor(totalPhase);
@@ -391,7 +721,7 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
             framesProcessed = nativeFramesNeeded > 0 ? this.renderNativeChunk(nativeFramesNeeded) : 0;
             const heapF32 = this.module.HEAPF32;
             const baseIndex = this.wasmAudioPtr / Float32Array.BYTES_PER_ELEMENT;
-            const alpha = 0.68; // ~15.5 kHz gentle low-pass cutoff to eliminate imaging hiss
+            const alpha = 0.68;
 
             let phase = this.resamplePhase;
             for (let i = 0; i < frameCount; i++) {

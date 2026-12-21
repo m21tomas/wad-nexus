@@ -560,3 +560,98 @@
     background: #22c55e;
     box-shadow: 0 0 6px #22c55e;
 }
+
+/* ============================================================================
+   LEFT PANEL: STATE HOLD (WITH AMBER LED) & GS RESET BUTTONS BELOW STANDBY
+   ============================================================================ */
+
+.sc55-left-state-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 2px 2px 4px;
+    margin-top: -2px;
+}
+
+.sc55-state-control {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+}
+
+.sc55-state-btn-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sc55-hw-mini-well {
+    width: 26px;
+    height: 14px;
+    padding: 2px;
+    border-radius: 3px;
+    background: #101215;
+    box-shadow:
+        inset 0 1px 2px rgba(0, 0, 0, 0.9),
+        0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.sc55-hw-mini-btn {
+    width: 100%;
+    height: 100%;
+    border: 1px solid #3c4047;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #343840 0%, #23262c 100%);
+    box-shadow:
+        0 1px 1px rgba(0, 0, 0, 0.75),
+        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    cursor: pointer;
+    padding: 0;
+    transition: transform 0.05s ease, box-shadow 0.05s ease, background 0.1s ease;
+}
+
+.sc55-hw-mini-btn:hover:not(:disabled) {
+    background: linear-gradient(180deg, #3d424b 0%, #292d34 100%);
+}
+
+.sc55-hw-mini-btn:active:not(:disabled),
+.sc55-hw-mini-btn.is-pressed {
+    transform: translateY(1px);
+    background: linear-gradient(180deg, #1f2227 0%, #292d34 100%);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.sc55-hw-mini-btn.is-latched {
+    border-color: #8a5216;
+    background: linear-gradient(180deg, #2a2826 0%, #1e1d1c 100%);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.sc55-hw-mini-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.sc55-state-led {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #2b2118;
+    border: 1px solid #141619;
+    box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.8);
+    transition: background-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.sc55-state-led.is-on {
+    background: #ff941a;
+    border-color: #b85d00;
+    box-shadow:
+        0 0 5px #ff8c14,
+        0 0 10px rgba(255, 140, 20, 0.65),
+        inset 0 1px 1px rgba(255, 235, 195, 0.8);
+}

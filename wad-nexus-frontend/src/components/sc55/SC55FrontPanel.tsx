@@ -11,6 +11,10 @@ import {
     type SC55ButtonId,
     type SC55RomSetType
 } from '../../services/synths/SC55Synth';
+import {
+    useGlobalSc55PanelState,
+    setGlobalSc55PoweredOffRomSet
+} from '../../hooks/useGlobalSc55PanelState';
 import { SC55LcdDisplay } from './SC55LcdDisplay';
 import './SC55FrontPanel.css';
 
@@ -29,6 +33,7 @@ interface SC55FrontPanelProps {
     muteXmiTriggers?: boolean;
     onXmiSequenceChange?: (newIndex: number) => void;
     onToggleXmiTriggers?: () => void;
+    onResetPanel?: () => void;
 }
 
 interface DualButtonConfig {
@@ -60,6 +65,7 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
     currentTime,
     volume,
     onVolumeChange,
+    onResetPanel,
     xmiSequenceCount = 1,
     xmiSequenceIndex = 0,
     xmiSequenceTitle = '',
@@ -69,8 +75,11 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
     onToggleXmiTriggers
 }) => {
     const [pressedButtons, setPressedButtons] = useState<Record<number, boolean>>({});
-    const [poweredOffRomSet, setPoweredOffRomSet] = useState<SC55RomSetType | null>(null);
-    const isPoweredOn = isEngineReady && !isLoadingRom && poweredOffRomSet !== romSet;
+    const [resetPressed, setResetPressed] = useState<boolean>(false);
+    const { keepPanelState, poweredOffRomSet } = useGlobalSc55PanelState();
+    const [localPoweredOffRomSet, setLocalPoweredOffRomSet] = useState<SC55RomSetType | null>(null);
+    const effectivePoweredOff = keepPanelState ? poweredOffRomSet : localPoweredOffRomSet;
+    const isPoweredOn = isEngineReady && !isLoadingRom && effectivePoweredOff !== romSet;
     const [lcdRefreshTick, setLcdRefreshTick] = useState<number>(0);
 
     const activeHoldRef = useRef<SC55ButtonId | null>(null);
@@ -95,7 +104,9 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
         setLcdRefreshTick(t => t + 1);
 
         if (buttonId === SC55_BUTTON.POWER) {
-            setPoweredOffRomSet(prev => (prev === romSet ? null : romSet));
+            const nextOff = effectivePoweredOff === romSet ? null : romSet;
+            setLocalPoweredOffRomSet(nextOff);
+            setGlobalSc55PoweredOffRomSet(nextOff);
         }
 
         // Keep stepping emulated MCU while button is held down during idle state
@@ -106,7 +117,7 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
                 setLcdRefreshTick(t => t + 1);
             }
         }, 55);
-    }, [isEngineReady, isLoadingRom, isPlaying, stopIdleStepper, romSet]);
+    }, [isEngineReady, isLoadingRom, isPlaying, stopIdleStepper, romSet, effectivePoweredOff]);
 
     const handleButtonUp = useCallback((buttonId: SC55ButtonId) => {
         if (!pressedButtons[buttonId] && activeHoldRef.current !== buttonId) return;
@@ -277,7 +288,55 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
                         </div>
                     </div>
                 </div>
+                {/* STATE & RESET HARDWARE BUTTONS BELOW STANDBY */}
+                <div className="sc55-left-state-row">
+                    <div className="sc55-state-control">
+                        <span className="sc55-silk-label">STATE</span>
+                        <div className="sc55-state-btn-row">
+                            <div className="sc55-hw-mini-well">
+                                <button
+                                    type="button"
+                                    className={`sc55-hw-mini-btn ${keepPanelState ? 'is-latched' : ''}`}
+                                    aria-pressed={keepPanelState}
+                                    disabled={!isEngineReady || isLoadingRom}
+                                    onClick={() => {
+                                        const next = !keepPanelState;
+                                        sc55Synth.setKeepPanelState(next);
+                                        if (!next) {
+                                            sc55Synth.resetSavedPanelState();
+                                        }
+                                    }}
+                                    title="Preserve front-panel settings across SEEK, STOP, track changes, and remounts"
+                                />
+                            </div>
+                            <span
+                                className={`sc55-state-led ${keepPanelState && isEngineReady ? 'is-on' : ''}`}
+                                title={keepPanelState ? 'STATE HOLD: ON' : 'STATE HOLD: OFF'}
+                            />
+                        </div>
+                    </div>
 
+                    <div className="sc55-state-control">
+                        <span className="sc55-silk-label">RESET</span>
+                        <div className="sc55-hw-mini-well">
+                            <button
+                                type="button"
+                                className={`sc55-hw-mini-btn ${resetPressed ? 'is-pressed' : ''}`}
+                                disabled={!isEngineReady || isLoadingRom}
+                                onPointerDown={e => {
+                                    e.preventDefault();
+                                    if (!isEngineReady || isLoadingRom) return;
+                                    setResetPressed(true);
+                                    onResetPanel?.();
+                                    setLcdRefreshTick(t => t + 1);
+                                }}
+                                onPointerUp={() => setResetPressed(false)}
+                                onPointerLeave={() => setResetPressed(false)}
+                                title="Perform GS Reset and restore default panel state"
+                            />
+                        </div>
+                    </div>
+                </div>
                 <div className="sc55-left-bottom-row">
                     <div className="sc55-jack-block">
                         <div className="sc55-midi-din-well">
