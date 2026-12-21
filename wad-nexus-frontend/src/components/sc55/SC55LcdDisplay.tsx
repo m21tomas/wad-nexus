@@ -22,6 +22,8 @@ interface SC55LcdDisplayProps {
     refreshTrigger?: number
     /** Callback returning current WASM LCD buffer pointer and dimensions. */
     getLcdBufferInfo: () => SC55LcdBufferInfo | null;
+    /** Optional subscription notified whenever the worklet pushes a new LCD frame. */
+    subscribeLcdFrame?: (listener: () => void) => () => void;
 }
 
 export const SC55LcdDisplay: React.FC<SC55LcdDisplayProps> = ({
@@ -31,18 +33,20 @@ export const SC55LcdDisplay: React.FC<SC55LcdDisplayProps> = ({
     isPlaying,
     currentTime,
     refreshTrigger,
-    getLcdBufferInfo
+    getLcdBufferInfo,
+    subscribeLcdFrame
 }) => {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const imageDataRef = useRef<ImageData | null>(null);
     const dst32Ref = useRef<Uint32Array | null>(null);
     const heapU32Ref = useRef<Uint32Array | null>(null);
     const rafIdRef = useRef<number | null>(null);
+    const paintFrameRef = useRef<(() => void) | null>(null);
 
     useEffect(() => {
         if (!isEngineReady || isLoadingRom) return;
 
-        const renderFrame = () => {
+        const paintFrame = () => {
             const canvas = canvasRef.current;
             const info = getLcdBufferInfo();
 
@@ -85,7 +89,12 @@ export const SC55LcdDisplay: React.FC<SC55LcdDisplayProps> = ({
                     ctx.putImageData(imageDataRef.current, 0, 0);
                 }
             }
+        };
 
+        paintFrameRef.current = paintFrame;
+
+        const renderFrame = () => {
+            paintFrame();
             if (isPlaying) {
                 rafIdRef.current = window.requestAnimationFrame(renderFrame);
             }
@@ -100,6 +109,13 @@ export const SC55LcdDisplay: React.FC<SC55LcdDisplayProps> = ({
             }
         };
     }, [isEngineReady, isLoadingRom, romSet, isPlaying, currentTime, refreshTrigger, getLcdBufferInfo]);
+
+    useEffect(() => {
+        if (!isEngineReady || isLoadingRom || !subscribeLcdFrame) return;
+        return subscribeLcdFrame(() => {
+            paintFrameRef.current?.();
+        });
+    }, [isEngineReady, isLoadingRom, subscribeLcdFrame]);
 
     return (
         <div className="sc55-lcd-chassis-section">

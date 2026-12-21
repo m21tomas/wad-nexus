@@ -270,6 +270,7 @@ export class SC55Synth {
   // Latest 741x268 (stride 1024) LCD framebuffer snapshot received from AudioWorklet
   private lcdSnapshotHeap = new Uint8Array(1024 * 268 * 4);
   private hasLcdSnapshot = false;
+  private lcdFrameListeners = new Set<() => void>();
 
   // Pending sequence queued if loadMidiBuffer was called while worklet was initializing
   private pendingSequenceLoad: {
@@ -442,6 +443,13 @@ export class SC55Synth {
       heapU8: this.lcdSnapshotHeap
     };
   }
+
+  public subscribeLcdFrame = (listener: () => void): (() => void) => {
+    this.lcdFrameListeners.add(listener);
+    return () => {
+      this.lcdFrameListeners.delete(listener);
+    };
+  };
 
   public pressButton(buttonId: SC55ButtonId): void {
     if (!this.isInitialized || !this.isLoaded) return;
@@ -745,6 +753,7 @@ export class SC55Synth {
         } else if (msg.type === 'LCD_FRAME' && msg.buffer) {
           this.lcdSnapshotHeap = new Uint8Array(msg.buffer);
           this.hasLcdSnapshot = true;
+          this.lcdFrameListeners.forEach(listener => listener());
         } else if (msg.type === 'ENDED') {
           if (this.onEndedCallback) {
             this.onEndedCallback();

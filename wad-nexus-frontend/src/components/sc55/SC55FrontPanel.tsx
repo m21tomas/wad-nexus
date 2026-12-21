@@ -373,6 +373,7 @@ export const SC55FrontPanel: React.FC<SC55FrontPanelProps> = ({
                     currentTime={currentTime}
                     refreshTrigger={lcdRefreshTick}
                     getLcdBufferInfo={() => sc55Synth.getLcdBufferInfo()}
+                    subscribeLcdFrame={sc55Synth.subscribeLcdFrame}
                 />
             </div>
 

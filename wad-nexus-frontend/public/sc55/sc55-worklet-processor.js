@@ -68,6 +68,7 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
         this.module = null;
         this.isReady = false;
         this.isPlaying = false;
+        this.stopDecayFramesRemaining = 0;
         this.isPageVisible = true;
         this.emuSampleRate = 32000;
 
@@ -399,11 +400,13 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
 
                 case 'PLAY': {
                     this.isPlaying = true;
+                    this.stopDecayFramesRemaining = 0;
                     break;
                 }
 
                 case 'PAUSE': {
                     this.isPlaying = false;
+                    this.stopDecayFramesRemaining = 0;
                     this.sendLcdSnapshot(true);
                     break;
                 }
@@ -424,6 +427,8 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
                             // this.resetPanelCursorTracking();
                             this.module._sc55_system_reset(1);
                         }
+                        this.stopDecayFramesRemaining = Math.round(this.emuSampleRate * 3.5);
+                        this.framesSinceLastLcdSync = 0;
                         this.sendLcdSnapshot(true);
                     }
                     break;
@@ -687,9 +692,31 @@ class SC55WorkletProcessor extends AudioWorkletProcessor {
         const outputR = output[1] || output[0];
         const frameCount = outputL.length;
 
-        if (!this.isReady || !this.module || !this.isPlaying) {
+        if (!this.isReady || !this.module) {
             outputL.fill(0);
             if (output[1]) outputR.fill(0);
+            return true;
+        }
+
+        if (!this.isPlaying) {
+            outputL.fill(0);
+            if (output[1]) outputR.fill(0);
+
+            if (this.stopDecayFramesRemaining > 0) {
+                const emuFrames = Math.max(1, Math.round(frameCount * (this.emuSampleRate / sampleRate)));
+                const stepFrames = Math.min(emuFrames, this.stopDecayFramesRemaining);
+                this.stepIdleFrames(stepFrames);
+                this.stopDecayFramesRemaining -= stepFrames;
+
+                this.framesSinceLastLcdSync += stepFrames;
+                if (
+                    this.stopDecayFramesRemaining === 0 ||
+                    this.framesSinceLastLcdSync >= Math.round(this.emuSampleRate / 20)
+                ) {
+                    this.framesSinceLastLcdSync = 0;
+                    this.sendLcdSnapshot(this.stopDecayFramesRemaining === 0);
+                }
+            }
             return true;
         }
 
