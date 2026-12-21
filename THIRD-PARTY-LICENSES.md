@@ -6,16 +6,19 @@
 
 ## 1. Nuked-SC55 (Roland SC-55 Series Emulator)
 - **Authors:** Alexey Khokholov (nukeykt), JC Moyer (library fork)
-- **License:** GNU General Public License v2.0 (GPL-2.0)
+- **License:** GNU General Public License v2.0 or later (GPL-2.0-or-later)
 - **Upstream Repositories:**
   - https://github.com/nukeykt/Nuked-SC55
   - https://github.com/jcmoyer/Nuked-SC55
-- **WASM Build & Source Note:** Compiled to WebAssembly (`sc55_engine.wasm`) via Emscripten (`emcc`) from the `jcmoyer/Nuked-SC55` C/C++ codebase with thin C wrapper bindings for `AudioWorklet` sample rendering and LCD framebuffer readout. Full C/C++ source code is available at the upstream repositories linked above.
+- **WASM Build & Source Note:** Compiled to WebAssembly (`sc55_engine.wasm`) via Emscripten from `jcmoyer/Nuked-SC55` (commit `66d12727cc43000d38094aaf2f76dc30cc93f448`) with C/C++ wrapper bindings for `AudioWorklet` sample rendering and LCD readout. Bridge source, `CMakeLists.txt` patch, and build instructions are provided in [`wasm-bridges/sc55/`](wasm-bridges/README.md#1-roland-sc-55-sc55).
 
 ## 2. Munt (`mt32emu` — Roland MT-32 / CM-32L Emulator)
 - **Author:** Sergii Pylypenko (sergm) & Munt Contributors
 - **License:** GNU Lesser General Public License v2.1 (LGPL-2.1)
-- **Upstream Repository:** https://github.com/munt/munt
+- **Upstream Repositories:**
+  - https://github.com/munt/munt
+  - https://github.com/joncampbell123/dosbox-x (`src/libs/mt32`)
+- **WASM Build & Source Note:** Compiled to WebAssembly (`mt32emu.wasm`) via Emscripten using `libmt32emu` v2.8.0 sourced from `joncampbell123/dosbox-x` (`src/libs/mt32`). The exact `mt32emu` v2.8.0 source snapshot, C++ bridge, and build script are included in [`wasm-bridges/mt32/`](wasm-bridges/README.md#2-roland-mt-32--cm-32l-mt32).
 
 ## 3. AWE32Emu & 86Box EMU8000 Core (Sound Blaster AWE32 Emulator)
 - **Authors:** Tomáš Veselý (`turican0`), 86Box Contributors (`snd_emu8k.c`)
@@ -23,7 +26,7 @@
 - **Upstream Repositories:**
   - https://github.com/turican0/AWE32Emu
   - https://github.com/86Box/86Box
-- **WASM Build & Source Note:** Compiled to WebAssembly (`awe32emu.wasm`) via Emscripten (`emcc`) from the `turican0/AWE32Emu` C++ codebase (including the 86Box `snd_emu8k.c` EMU8000 core) with C++ bridge bindings for real-time `AudioWorklet` rendering, DSP effect control, and SoundFont/driver bank loading.
+- **WASM Build & Source Note:** Compiled to WebAssembly (`awe32emu.wasm`) via Emscripten from `turican0/AWE32Emu` (commit `01e49de653a0db830820994fe5b01d4ca7426657`, including the 86Box `snd_emu8k.c` EMU8000 core) with C++ bridge bindings for real-time `AudioWorklet` rendering, DSP effect control, and SoundFont/driver bank loading. Bridge source and build script are provided in [`wasm-bridges/awe32/`](wasm-bridges/README.md#3-sound-blaster-awe32-awe32).
 
 ## 4. libADLMIDI (OPL3 FM Synthesizer)
 - **Author:** Vitaly Novichkov (Wohlstand) & Contributors

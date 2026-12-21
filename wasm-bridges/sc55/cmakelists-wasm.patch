@@ -1,0 +1,64 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 637f3e2..1519798 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -35,7 +35,9 @@ endif()
+ #==============================================================================
+ # Dependencies
+ #==============================================================================
+-find_package(SDL2)
++if(NOT EMSCRIPTEN)
++    find_package(SDL2)
++endif()
+ 
+ if(SDL2_FOUND)
+     message(STATUS "SDL2 FOUND - building standard frontend")
+@@ -43,7 +45,7 @@ else()
+     message(STATUS "SDL2 NOT FOUND - the standard frontend will not be built!")
+ endif()
+ 
+-if(NOT WIN32)
++if(NOT WIN32 AND NOT EMSCRIPTEN AND NOT DEFINED USE_RTMIDI)
+     set(USE_RTMIDI TRUE)
+ endif()
+ 
+@@ -271,3 +273,38 @@ target_enable_conversion_warnings(nuked-sc55-render)
+ # Installables
+ #==============================================================================
+ install(TARGETS nuked-sc55-render)
++
++#==============================================================================
++# WebAssembly / Emscripten Frontend (Bridge)
++#==============================================================================
++if(EMSCRIPTEN)
++    target_compile_options(nuked-sc55-backend PRIVATE -O3 -fwrapv -fno-strict-aliasing)
++
++    add_executable(nuked-sc55-wasm
++        src/sc55_bridge.cpp
++    )
++
++    target_compile_options(nuked-sc55-wasm PRIVATE -O3 -fwrapv -fno-strict-aliasing)
++    target_link_libraries(nuked-sc55-wasm PRIVATE nuked-sc55-backend)
++    target_compile_features(nuked-sc55-wasm PRIVATE cxx_std_23)
++    target_enable_warnings(nuked-sc55-wasm)
++
++    # Emscripten specific linker flags for WebAssembly module generation
++    target_link_options(nuked-sc55-wasm PRIVATE
++        "-O3"
++        "-fwrapv" 
++        "-fno-strict-aliasing"
++        "-sALLOW_MEMORY_GROWTH=1"
++        "-sMODULARIZE=1"
++        "-sEXPORT_ES6=1"
++        "-sENVIRONMENT=web,worker"
++        "-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','setValue','getValue','HEAPU8','HEAPU32','HEAPF32']"
++        "-sEXPORTED_FUNCTIONS=['_malloc','_free','_sc55_init_emulator','_sc55_load_rom_data','_sc55_identify_rom_buffer','_sc55_finalize_roms','_sc55_send_midi_bytes','_sc55_send_midi_byte','_sc55_system_reset','_sc55_render_samples','_sc55_get_lcd_pixel_buffer','_sc55_get_lcd_data','_sc55_press_button','_sc55_release_button','_sc55_destroy']"
++        "--bind"
++    )
++
++    set_target_properties(nuked-sc55-wasm PROPERTIES
++        SUFFIX ".js"
++        OUTPUT_NAME "sc55_engine"
++    )
++endif()
+\ No newline at end of file
