@@ -21,6 +21,8 @@ export interface CatalogTrack extends Track {
   fileName?: string;
   /** Explicit flag distinguishing standard MIDI files from AdPlug formats */
   isMidi?: boolean;
+  /** Explicit flag distinguishing native digital audio files / streams (FLAC, MP3, OGG, M4A, etc.) */
+  isDigital?: boolean;
   /** Extracted RIFF RMID (.rmi) container metadata fields */
   riffInfo?: RiffRmidInfo;
   /** Extracted SMF Copyright meta-events (0xFF 0x02) */

@@ -1,0 +1,148 @@
+.digital-player-shell {
+  border: 1px solid #555;
+  background-color: #050505;
+  padding: 12px 14px 14px;
+  margin: 0;
+  font-family: 'Courier New', Courier, monospace;
+  color: #d8d8d8;
+}
+
+.digital-player-legend {
+  padding: 0 8px;
+  color: #00ff00;
+  font-size: 0.95rem;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+}
+
+.digital-readout-panel {
+  background-color: #000099;
+  border: 1px solid #3355cc;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.digital-readout-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.92rem;
+}
+
+.digital-readout-label {
+  min-width: 78px;
+  color: #e0e0e0;
+  font-weight: bold;
+  letter-spacing: 0.6px;
+}
+
+.digital-readout-value {
+  word-break: break-word;
+}
+
+.digital-readout-value.is-title {
+  color: #00ff88;
+}
+
+.digital-readout-value.is-artist {
+  color: #66b3ff;
+}
+
+.digital-readout-value.is-format {
+  color: #ffff00;
+}
+
+.digital-readout-value.is-source {
+  color: #c8d8ff;
+}
+
+.digital-readout-value.is-status {
+  color: #99ff99;
+}
+
+.digital-readout-value.is-error {
+  color: #ff6666;
+}
+
+.digital-error-banner {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid #aa2222;
+  background-color: #260808;
+  color: #ff8888;
+  font-size: 0.85rem;
+}
+
+.digital-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.digital-volume-wrap {
+  min-width: 210px;
+}
+
+.digital-url-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #2a2a2a;
+}
+
+.digital-url-label {
+  color: #00ff00;
+  font-size: 0.85rem;
+  font-weight: bold;
+}
+
+.digital-url-input {
+  flex: 1;
+  min-width: 0;
+  background-color: #0d0d0d;
+  border: 1px solid #444;
+  color: #e8e8e8;
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+
+.digital-url-input:focus {
+  outline: none;
+  border-color: #00ff00;
+}
+
+.digital-url-btn {
+  background-color: #082008;
+  border: 1px solid #00aa00;
+  color: #00ff00;
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.digital-url-btn:hover {
+  background-color: #104010;
+}
+
+.digital-url-error {
+  margin-top: 6px;
+  color: #ff7777;
+  font-size: 0.8rem;
+}
+
+.digital-url-btn:disabled,
+.digital-url-input:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}

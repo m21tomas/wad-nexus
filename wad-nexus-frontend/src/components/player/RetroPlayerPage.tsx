@@ -9,9 +9,10 @@ import { MidiPlayer } from '../opl3/MidiPlayer';
 import { Mt32Player } from '../mt32/Mt32Player';
 import { SC55Player } from '../sc55/SC-55Player';
 import { Awe32Player } from '../awe32/Awe32Player';
+import { DigitalPlayer } from '../digital/DigitalPlayer';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
 import { useUserMusic } from '../../hooks/useUserMusic';
-import { ACCEPTED_USER_MUSIC_EXTENSIONS } from '../../context/UserMusicContext';
+import { ACCEPTED_USER_MUSIC_EXTENSIONS, isDigitalAudioTrack } from '../../context/UserMusicContext';
 import { mt32Synth } from '../../services/synths/MT32Synth';
 import { sc55Synth } from '../../services/synths/SC55Synth';
 import { awe32Synth } from '../../services/synths/Awe32Synth';
@@ -232,10 +233,11 @@ export default function RetroPlayerPage() {
   ]);
 
   const activeCatalogTrack = selectedTrack as CatalogTrack | undefined;
+  const isDigitalFile = isDigitalAudioTrack(activeCatalogTrack);
   const isMidiFile =
-    activeCatalogTrack?.isMidi ??
-    (selectedTrack?.url.toLowerCase().endsWith('.mid') ||
-      selectedTrack?.url.toLowerCase().endsWith('.midi'));
+    !isDigitalFile &&
+    (activeCatalogTrack?.isMidi ??
+      /\.(mid|midi)(?:[?#]|$)/i.test(selectedTrack?.url ?? ''));
 
   return (
     <div className="retro-page-container">
@@ -306,6 +308,14 @@ export default function RetroPlayerPage() {
               forcedPlay={forcedPlay}
             />
           )
+        ) : isDigitalFile ? (
+          <DigitalPlayer
+            fileUrl={selectedTrack.url}
+            fileName={activeCatalogTrack?.fileName}
+            fallbackTitle={selectedTrack.title}
+            fallbackArtist={selectedTrack.composer}
+            forcedPlay={forcedPlay}
+          />
         ) : (
           <ChiptunePlayer
             fileUrl={selectedTrack.url}
@@ -370,7 +380,7 @@ export default function RetroPlayerPage() {
             type="button"
             onClick={handleAddTrackButtonClick}
             className="retro-add-track-btn"
-            title="Load local MIDI or AdPlug music files for this session"
+            title="Load local MIDI, AdPlug, or digital audio files (FLAC, MP3, OGG, M4A, WAV, OPUS, AAC, WEBM)"
           >
             + Add Track
           </button>

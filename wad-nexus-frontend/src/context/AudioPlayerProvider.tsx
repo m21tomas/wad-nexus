@@ -3,7 +3,8 @@
 import React, { useRef, useState, useCallback, useEffect } from 'react';
 import type { AdlMidi } from '../types/adlmidi';
 import { AudioPlayerContext } from './AudioPlayerContext';
-import type { ProfileType, PlaybackState, Track, EngineSwitchHandoff } from './AudioPlayerContext';
+import type { ProfileType, PlaybackState, Track, EngineSwitchHandoff, EngineType } from './AudioPlayerContext';
+import { digitalAudioPlayer } from '../services/digital/DigitalAudioPlayer';
 import { mt32Synth } from '../services/synths/MT32Synth';
 import { sc55Synth } from '../services/synths/SC55Synth';
 import { awe32Synth } from '../services/synths/Awe32Synth';
@@ -280,7 +281,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return audioCtxRef.current;
     }, []);
 
-    const stopAllAudio = useCallback((source?: 'midi' | 'juergen' | 'vgm' | 'mt32' | 'sc55' | 'awe32') => {
+    const stopAllAudio = useCallback((source?: Exclude<EngineType, null>) => {
         if (source !== 'midi' && adlMidiRef.current) {
             try {
                 adlMidiRef.current.stop();
@@ -331,6 +332,14 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 }
             } catch (e) {
                 console.warn('Error stopping AdPlug engine:', e);
+            }
+        }
+
+        if (source !== 'digital') {
+            try {
+                digitalAudioPlayer.stop();
+            } catch (e) {
+                console.warn('Error stopping Digital Audio Player:', e);
             }
         }
 
@@ -450,6 +459,7 @@ export const AudioPlayerProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
         sc55Synth.setVolume(clamped);
         awe32Synth.setVolume(clamped);
+        digitalAudioPlayer.setVolume(clamped);
 
         applyJuergenGain(juergenRef.current, clamped);
     }, []);

@@ -2,7 +2,9 @@ import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react'
 import {
     UserMusicContext,
     MIDI_EXTENSIONS,
-    ADPLUG_EXTENSIONS
+    ADPLUG_EXTENSIONS,
+    DIGITAL_AUDIO_EXTENSIONS,
+    getExtensionFromPath
 } from './UserMusicContext';
 import {
     MUSIC_COLLECTIONS,
@@ -54,7 +56,7 @@ export const UserMusicProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             format: 'new_added',
             formatLabel: FORMAT_LABELS.new_added,
             gameTitle: 'User Added Tracks',
-            subtitle: `${customTracks.length} custom session track${customTracks.length === 1 ? '' : 's'} (MIDI & AdPlug)`,
+            subtitle: `${customTracks.length} custom session track${customTracks.length === 1 ? '' : 's'} (MIDI, AdPlug & Digital Audio)`,
             tracks: customTracks
         };
 
@@ -71,8 +73,9 @@ export const UserMusicProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const ext = getFileExtension(file.name);
             const isMidi = MIDI_EXTENSIONS.has(ext);
             const isAdPlug = ADPLUG_EXTENSIONS.has(ext);
+            const isDigital = DIGITAL_AUDIO_EXTENSIONS.has(ext);
 
-            if (!isMidi && !isAdPlug) continue;
+            if (!isMidi && !isAdPlug && !isDigital) continue;
 
             const baseTitle = file.name.replace(/\.[^/.]+$/, '') || file.name;
             let resolvedTitle = baseTitle;
@@ -81,6 +84,25 @@ export const UserMusicProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             let extractedRiffInfo: RiffRmidInfo | undefined;
             let extractedCopyrights: string[] | undefined;
             let extractedComments: string[] | undefined;
+
+            if (isDigital) {
+                // Stream directly from the File handle without loading 50-100 MB lossless files into RAM
+                const blobUrl = URL.createObjectURL(file);
+                createdBlobUrlsRef.current.push(blobUrl);
+
+                parsedTracks.push({
+                    id: `custom_${crypto.randomUUID()}`,
+                    title: baseTitle,
+                    url: blobUrl,
+                    composer: 'Local Audio',
+                    lumps: `DIGITAL (.${ext.toUpperCase()})`,
+                    maps: 'Local File',
+                    fileName: file.name,
+                    isMidi: false,
+                    isDigital: true
+                });
+                continue;
+            }
 
             try {
                 const arrayBuffer = await file.arrayBuffer();
@@ -108,10 +130,10 @@ export const UserMusicProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
             const blobUrl = playableBuffer
                 ? URL.createObjectURL(
-                      new Blob([playableBuffer], {
-                          type: isMidi ? 'audio/midi' : 'application/octet-stream'
-                      })
-                  )
+                    new Blob([playableBuffer], {
+                        type: isMidi ? 'audio/midi' : 'application/octet-stream'
+                    })
+                )
                 : URL.createObjectURL(file);
 
             createdBlobUrlsRef.current.push(blobUrl);
@@ -140,6 +162,51 @@ export const UserMusicProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return parsedTracks;
     }, []);
 
+    const addCustomUrl = useCallback((rawUrl: string, title?: string, composer?: string): CatalogTrack | null => {
+        const trimmed = rawUrl.trim();
+        if (!trimmed) return null;
+
+        let resolvedUrl: string;
+        try {
+            const parsed = new URL(trimmed, window.location.origin);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'blob:') {
+                return null;
+            }
+            resolvedUrl = parsed.href;
+        } catch {
+            return null;
+        }
+
+        const cleanPath = resolvedUrl.split('?')[0].split('#')[0];
+        const lastSeg = cleanPath.slice(cleanPath.lastIndexOf('/') + 1);
+        const decodedName = (() => {
+            try {
+                return decodeURIComponent(lastSeg);
+            } catch {
+                return lastSeg;
+            }
+        })();
+        const ext = getExtensionFromPath(decodedName);
+        const derivedTitle = title?.trim() || decodedName.replace(/\.[^/.]+$/, '') || 'Remote Audio Stream';
+
+        const track: CatalogTrack = {
+            id: `custom_url_${crypto.randomUUID()}`,
+            title: derivedTitle,
+            url: resolvedUrl,
+            composer: composer?.trim() || 'Remote URL',
+            lumps: ext ? `URL (.${ext.toUpperCase()})` : 'URL (AUDIO)',
+            maps: 'Remote Stream',
+            fileName: decodedName || undefined,
+            isMidi: false,
+            isDigital: true
+        };
+
+        setCustomTracks((prev) => [...prev, track]);
+        setActiveFormat('new_added');
+        setActiveCollectionId('new_added_mix');
+        return track;
+    }, []);
+
     const clearCustomTracks = useCallback(() => {
         createdBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
         createdBlobUrlsRef.current = [];
@@ -159,7 +226,8 @@ export const UserMusicProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 activeCollectionId,
                 setActiveCollectionId,
                 addCustomFiles,
-                clearCustomTracks
+                clearCustomTracks,
+                addCustomUrl
             }}
         >
             {children}
